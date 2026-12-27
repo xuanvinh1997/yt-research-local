@@ -14,7 +14,7 @@ metadata:
 
 What the audience asks, objects to and wants next, in their own words. Likes are votes: a question with 900 likes is 900 people asking. Quotes stay word for word, and your reading of them goes on its own line.
 
-**Local Data Notes:** `yt-research-local` fetches live comments, outlier ratios, and similar-channel videos locally with zero credits. Run `crawl_niche` first when starting from a broad topic.
+**Local Data Notes:** Use `mine_comments_batch` to classify 10-15 videos into questions, objections, requests, and N-grams in one call.
 
 ## Workflow
 

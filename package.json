@@ -1,6 +1,6 @@
 {
   "name": "yt-research-local",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Free, zero-credit local YouTube research MCP server, CLI, and 18 AI agent skills powered by youtubei.js and SQLite.",
   "type": "module",
   "license": "MIT",

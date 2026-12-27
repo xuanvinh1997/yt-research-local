@@ -14,7 +14,7 @@ metadata:
 
 Three thumbnail concepts for one video. A strong thumbnail joins what the viewer already cares about with what is new in this video. So study 50 or more thumbnails across both, and combine one pattern from each into every concept.
 
-**Local Data Notes:** `yt-research-local` finds outliers locally and stitches numbered PNG/HTML contact sheets via `build_thumbnail_sheet` for fast visual review.
+**Local Data Notes:** Pair `build_thumbnail_sheet` contact sheets with `analyze_thumbnails_metrics` (brightness, contrast, saturation, dominant colors).
 
 ## Workflow
 

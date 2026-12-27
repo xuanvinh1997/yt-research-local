@@ -603,6 +603,45 @@ export async function fetchVideoDetails(
     }
   }
 
+  // Exact integer like count from web getInfo() primary_info button accessibility text
+  if (likes === null) {
+    try {
+      const fullInfo = await runPaced(() => yt.getInfo(videoId));
+      const buttons = (
+        fullInfo as unknown as {
+          primary_info?: {
+            menu?: {
+              top_level_buttons?: Array<{
+                like_button?: {
+                  toggle_button?: {
+                    default_button?: {
+                      title?: string;
+                      accessibility_text?: string;
+                    };
+                  };
+                };
+              }>;
+            };
+          };
+        }
+      )?.primary_info?.menu?.top_level_buttons;
+      const likeBtn = buttons?.[0]?.like_button?.toggle_button?.default_button;
+      const a11y = likeBtn?.accessibility_text;
+      if (typeof a11y === 'string') {
+        const exactMatch = a11y.match(/([\d,]+)\s+other/i) ?? a11y.match(/([\d,]+)/);
+        if (exactMatch) {
+          const parsed = Number(exactMatch[1].replace(/,/g, ''));
+          if (Number.isFinite(parsed) && parsed >= 0) likes = parsed;
+        }
+      }
+      if (likes === null && likeBtn?.title) {
+        likes = parseCount(likeBtn.title);
+      }
+    } catch {
+      // Optional exact likes enrichment
+    }
+  }
+
   // Try extracting exact publish date from player microformat if present
   const microformat = (info as unknown as { page?: Array<Record<string, unknown>> }).page?.[0]
     ?.microformat as Record<string, unknown> | undefined;
@@ -1052,4 +1091,148 @@ export async function searchYouTubeChannels(
   }
 
   return hits;
+}
+
+export interface RawHeatMarker {
+  startMs: number;
+  durationMs: number;
+  intensity: number;
+}
+
+export interface RawChapter {
+  title: string;
+  startMs: number;
+}
+
+export async function fetchVideoHeatmapAndChapters(input: string): Promise<{
+  videoId: string;
+  title: string;
+  durationSeconds: number | null;
+  heatMarkers: RawHeatMarker[];
+  chapters: RawChapter[];
+}> {
+  const videoId = parseVideoId(input);
+  const yt = await getInnertube();
+  const info = await runPaced(() => yt.getInfo(videoId));
+
+  const basic = (info.basic_info ?? {}) as Record<string, unknown>;
+  const title = typeof basic.title === 'string' ? basic.title : videoId;
+  const durationSeconds =
+    typeof basic.duration === 'number' ? Math.round(basic.duration) : null;
+
+  const heatMarkers: RawHeatMarker[] = [];
+  try {
+    const rawMarkers = (
+      info as unknown as {
+        heat_map?: {
+          heat_markers?: Array<{
+            time_range_start_millis?: number;
+            marker_duration_millis?: number;
+            heat_marker_intensity_score_normalized?: number;
+          }>;
+        };
+      }
+    )?.heat_map?.heat_markers;
+    if (Array.isArray(rawMarkers)) {
+      for (const m of rawMarkers) {
+        const startMs = Number(m.time_range_start_millis ?? 0);
+        const durationMs = Number(m.marker_duration_millis ?? 0);
+        const intensity = Number(m.heat_marker_intensity_score_normalized ?? 0);
+        if (Number.isFinite(startMs) && Number.isFinite(intensity)) {
+          heatMarkers.push({
+            startMs,
+            durationMs: Number.isFinite(durationMs) ? durationMs : 0,
+            intensity: Math.max(0, Math.min(1, intensity)),
+          });
+        }
+      }
+    }
+  } catch {
+    // Some videos do not expose heat_map
+  }
+
+  const chapters: RawChapter[] = [];
+  try {
+    const markersMap = (
+      info as unknown as {
+        player_overlays?: {
+          decorated_player_bar?: {
+            player_bar?: {
+              markers_map?: Array<{
+                value?: {
+                  chapters?: Array<{
+                    title?: unknown;
+                    time_range_start_millis?: number;
+                  }>;
+                };
+              }>;
+            };
+          };
+        };
+      }
+    )?.player_overlays?.decorated_player_bar?.player_bar?.markers_map;
+
+    if (Array.isArray(markersMap)) {
+      for (const entry of markersMap) {
+        // NOTE: Do NOT call entry.key() — it throws ParsingError on some youtubei.js v18 nodes.
+        const rawChapters = entry?.value?.chapters;
+        if (!Array.isArray(rawChapters)) continue;
+        for (const ch of rawChapters) {
+          const chTitle = textOf(ch.title).trim();
+          const startMs = Number(ch.time_range_start_millis ?? 0);
+          if (chTitle && Number.isFinite(startMs)) {
+            chapters.push({ title: chTitle, startMs });
+          }
+        }
+      }
+    }
+  } catch {
+    // Chapters are optional
+  }
+
+  chapters.sort((a, b) => a.startMs - b.startMs);
+
+  return { videoId, title, durationSeconds, heatMarkers, chapters };
+}
+
+export interface WatchNextNeighbour {
+  videoId: string;
+  channelId: string;
+  title: string;
+}
+
+export async function fetchWatchNextChannelIds(input: string): Promise<WatchNextNeighbour[]> {
+  const videoId = parseVideoId(input);
+  const yt = await getInnertube();
+  const info = await runPaced(() => yt.getInfo(videoId));
+  const feed = (info as unknown as { watch_next_feed?: Array<Record<string, unknown>> })?.watch_next_feed;
+  if (!Array.isArray(feed)) return [];
+
+  const results: WatchNextNeighbour[] = [];
+  const seenVideos = new Set<string>();
+  for (const item of feed.slice(0, 25)) {
+    try {
+      const vid =
+        typeof item.content_id === 'string'
+          ? item.content_id
+          : typeof item.id === 'string'
+            ? item.id
+            : '';
+      if (!vid || vid.length !== 11 || seenVideos.has(vid)) continue;
+
+      const serialized = JSON.stringify(item);
+      const match = serialized.match(/"browseId":"(UC[\w-]{22})"/);
+      const channelId = match?.[1] ?? '';
+      if (!channelId) continue;
+
+      const meta = (item.metadata ?? {}) as Record<string, unknown>;
+      const title = textOf(meta.title) || textOf(item.title) || vid;
+      seenVideos.add(vid);
+      results.push({ videoId: vid, channelId, title });
+    } catch {
+      // Skip malformed recommendation items
+    }
+  }
+
+  return results;
 }

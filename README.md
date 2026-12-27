@@ -6,8 +6,13 @@
 
 ## Features
 
-- **Local Stdio MCP Server (17 tools):** Plug directly into Antigravity, Claude Code, Cursor, or Codex.
-- **Standalone CLI (`yt-research`):** Fast terminal queries for channels, videos, hooks, comments, outliers, niches, sponsors, formulas, thumbnail contact sheets, and watchlists.
+- **Local Stdio MCP Server (24 tools):** Plug directly into Antigravity, Claude Code, Cursor, or Codex.
+- **Standalone CLI (`yt-research`):** Fast terminal queries for channels, videos, hooks, comments, heatmaps, autocomplete demand, velocity, benchmarks, topic clusters, thumbnail metrics, and watchlists.
+- **Most Replayed Retention Heatmap (`get_video_heatmap`):** Aligns YouTube `heat_map` peaks, drop-offs, and chapters with verbatim transcript quotes and exact `&t=` links.
+- **YouTube Search Demand (`get_search_autocomplete`):** Mines EN/VI autocomplete suggestions with intent classification (`question`, `comparison`, `tutorial`, `commercial`) and local supply cross-check.
+- **Batch Comment Mining (`mine_comments_batch`):** Classifies comments across up to 15 videos into questions, objections, requests, and repeated 2-3 word N-grams in one call.
+- **Velocity & Channel Benchmarking (`get_video_velocity`, `compare_channels`):** Computes VPH (`rising_breakout` vs `evergreen_winner`), discovers real YouTube co-watched competitors via `watch_next_feed`, compares duration buckets, and surfaces topic/formula gaps.
+- **TF-IDF Topic Clustering & Quantitative Thumbnail Metrics (`cluster_niche_topics`, `analyze_thumbnails_metrics`):** Zero-dependency topic clustering with win/flop rates plus `sharp` brightness/contrast/saturation/dominant hex analysis.
 - **On-Demand Niche Crawler + SQLite FTS5 Index:** Auto-crawls and caches channels, videos, sponsors, and daily snapshots in `~/.yt-research-local/cache.db` (override via `YT_RESEARCH_DB`).
 - **Dual Outlier Scoring:** Computes both `averageViewsRatio` and `medianViewsRatio` (plus 90-day `recentMedianViews` and `zScore`) so a single mega-viral video never masks other breakouts.
 - **Transcript & Spoken Sponsor Detection:** Uses Innertube `ANDROID` caption tracks (`json3`) with web fallback; extracts timed sponsor mentions (`&t=...s`) and reclassifies creator self-owned domains out of `sponsored`.
@@ -68,11 +73,12 @@ Or add to your client's MCP config:
 }
 ```
 
-## MCP Tools (17 total, 0 credits)
+## MCP Tools (24 total, 0 credits)
 
 | Category | Tools |
 |---|---|
 | **Live Reads** | `get_channel`, `get_channel_videos`, `get_channel_shorts`, `get_video`, `get_video_transcript`, `get_video_comments` |
+| **Deep Insights (v0.2.0)** | `get_video_heatmap`, `get_search_autocomplete`, `mine_comments_batch`, `get_video_velocity`, `compare_channels`, `analyze_thumbnails_metrics`, `cluster_niche_topics` |
 | **Discovery & Search** | `crawl_niche`, `search_channels`, `search_related_channels`, `search_outliers`, `search_related_outliers` (`relatedChannelId`, `videoId`, or `title`) |
 | **Strategy & Monetization** | `analyze_niche`, `search_sponsors`, `search_trending_formats` |
 | **Visuals & Tracking** | `build_thumbnail_sheet`, `watchlist_run`, `get_index_stats` |
@@ -113,6 +119,16 @@ node dist/cli/index.js thumbnails <ID1> <ID2> <ID3>
 # Track niches over time
 node dist/cli/index.js watchlist add "ai-auto" "AI automation" --window month --channels 15
 node dist/cli/index.js watchlist run
+
+# v0.2.0 deep insight commands
+node dist/cli/index.js heatmap <VIDEO_ID>
+node dist/cli/index.js autocomplete "ai automation" --lang en
+node dist/cli/index.js autocomplete "làm youtube" --lang vi
+node dist/cli/index.js comments-batch --channel @AlexHormozi --max 6
+node dist/cli/index.js velocity --channel @AlexHormozi
+node dist/cli/index.js compare @AlexHormozi --max 5
+node dist/cli/index.js thumb-metrics --channel @AlexHormozi --max 16
+node dist/cli/index.js clusters --channel @AlexHormozi
 ```
 
 ## Comparison vs Paid Data APIs

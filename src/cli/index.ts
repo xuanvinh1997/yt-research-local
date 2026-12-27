@@ -15,7 +15,13 @@ import {
   runWatchlist,
 } from '../analytics/crawler.js';
 import { aggregateTitleFormulas } from '../analytics/formulas.js';
-import { buildThumbnailContactSheet } from '../analytics/thumbnails.js';
+import { analyzeThumbnailMetrics, buildThumbnailContactSheet } from '../analytics/thumbnails.js';
+import { getVideoHeatmapAnalysis } from '../analytics/heatmap.js';
+import { mineSearchDemand } from '../analytics/demand.js';
+import { mineCommentsBatch } from '../analytics/comments.js';
+import { computeVideoVelocity } from '../analytics/velocity.js';
+import { clusterVideosByTopic } from '../analytics/clustering.js';
+import { compareChannels } from '../analytics/benchmark.js';
 import { startMcpServer } from '../mcp/server.js';
 import type { RecencyToken, SponsorType } from '../types.js';
 
@@ -37,7 +43,7 @@ const program = new Command();
 program
   .name('yt-research')
   .description('Zero-credit local YouTube Research MCP server and CLI (youtubei.js + SQLite)')
-  .version('0.1.0');
+  .version('0.2.0');
 
 program
   .command('mcp')
@@ -319,6 +325,233 @@ program
       }
       for (const f of formulas) {
         console.log(`  [${f.avgRatio}x avg, n=${f.docCount}] ${f.framework}  | triggers: ${f.clickTriggers.join(', ')}`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('heatmap <videoIdOrUrl>')
+  .description('Extract Most Replayed retention peaks, drop-offs, and chapters aligned with transcript quotes')
+  .option('--json', 'Output JSON')
+  .action(async (videoIdOrUrl, opts) => {
+    const res = await getVideoHeatmapAnalysis(videoIdOrUrl);
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(`# Heatmap: ${res.title ?? res.videoId} (${res.markerCount} markers | hookHoldScore: ${res.hookHoldScore ?? 'n/a'})`);
+    if (res.chapters.length > 0) {
+      console.log('\nChapters:');
+      for (const ch of res.chapters) {
+        console.log(`  [${ch.startSec}s] ${ch.title} (avg ${ch.avgIntensity ?? 'n/a'}, peak ${ch.peakIntensity ?? 'n/a'})`);
+      }
+    }
+    console.log('\nTop Most-Replayed Peaks:');
+    for (const p of res.peaks) {
+      console.log(`  [${p.timestampSec}s | heat ${p.intensity}] ${p.chapterTitle ?? ''} — ${p.url}`);
+      if (p.transcriptQuote) console.log(`    "${p.transcriptQuote}"`);
+    }
+    if (res.valleys.length > 0) {
+      console.log('\nDrop-off Valleys:');
+      for (const v of res.valleys) {
+        console.log(`  [${v.timestampSec}s | heat ${v.intensity}] ${v.chapterTitle ?? ''} — ${v.url}`);
+      }
+    }
+  });
+
+program
+  .command('autocomplete <query>')
+  .description('Mine YouTube search demand suggestions with intent classification and local supply check')
+  .option('--lang <code>', 'Language code (e.g. en, vi)', 'en')
+  .option('--no-expand', 'Query seed only without modifier expansion')
+  .option('--json', 'Output JSON')
+  .action(async (query, opts) => {
+    const { db, repo } = createRepo();
+    try {
+      const res = await mineSearchDemand(repo, query, { lang: opts.lang, expand: opts.expand });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`# Demand for "${res.seedQuery}" [${res.language}]: ${res.totalSuggestions} suggestions`);
+      console.log(`Intents: ${Object.entries(res.byIntent).map(([k, v]) => `${k}=${v}`).join(' | ')}`);
+      for (const s of res.suggestions.slice(0, 25)) {
+        console.log(`  [${s.intent.padEnd(10)}] (supply=${s.localSupplyCount}) ${s.query}`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('comments-batch')
+  .description('Batch-mine comments across videos into questions, objections, requests, and N-grams')
+  .option('--channel <handle>', 'Channel handle or ID')
+  .option('--query <q>', 'Topic query')
+  .option('--videos <ids...>', 'Explicit video IDs')
+  .option('--max <n>', 'Max videos', '8')
+  .option('--json', 'Output JSON')
+  .action(async (opts) => {
+    const { db, repo } = createRepo();
+    try {
+      const res = await mineCommentsBatch(repo, {
+        channel: opts.channel,
+        query: opts.query,
+        videoIds: opts.videos,
+        maxVideos: Number(opts.max),
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`# Batch Comment Mining: ${res.videosAnalyzed} videos, ${res.keptComments}/${res.totalCommentsScanned} clean comments`);
+      console.log(`Questions: ${res.questions.length} | Objections: ${res.objections.length} | Requests: ${res.requests.length}`);
+      if (res.topPhrases.length > 0) {
+        console.log('\nTop Phrases (N-grams):');
+        for (const p of res.topPhrases.slice(0, 10)) {
+          console.log(`  "${p.phrase}" (${p.count}x, ${p.totalLikes} likes)`);
+        }
+      }
+      if (res.questions.length > 0) {
+        console.log('\nTop Questions:');
+        for (const q of res.questions.slice(0, 5)) console.log(`  [${q.likes} likes] ${q.text}`);
+      }
+      if (res.objections.length > 0) {
+        console.log('\nTop Objections:');
+        for (const o of res.objections.slice(0, 5)) console.log(`  [${o.likes} likes] ${o.text}`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('velocity [query]')
+  .description('Analyze Views Per Hour (VPH) to spot rising breakouts vs evergreen winners')
+  .option('--channel <handle>', 'Single channel handle or ID')
+  .option('--crawl <n>', 'Crawl N channels first', '0')
+  .option('--lang <code>', 'ISO language filter')
+  .option('--json', 'Output JSON')
+  .action(async (query, opts) => {
+    const { db, repo } = createRepo();
+    try {
+      let channelIds: string[] | undefined;
+      if (opts.channel) {
+        const res = await fetchChannelWithVideos(repo, opts.channel, { maxVideos: 60 });
+        channelIds = [res.channel.channelId];
+      } else if (query && Number(opts.crawl) > 0) {
+        await crawlNiche(repo, query, { maxChannels: Number(opts.crawl), videosPerChannel: 30, language: opts.lang });
+      }
+      const hits = repo.queryOutliers({ query, channelIds, language: opts.lang, size: 80 });
+      const res = computeVideoVelocity(hits);
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`# Velocity Report (${res.sampleSize} videos)`);
+      console.log(`Rising breakouts (<=14d): ${res.risingBreakouts.length} | Evergreen winners (>=90d): ${res.evergreenWinners.length}`);
+      console.log('\nTop by VPH (Views/Hour):');
+      for (const v of res.topByVph.slice(0, 10)) {
+        console.log(`  [${v.vph.toFixed(0)} VPH | ${v.ageDays}d | ${v.category}] ${v.title}`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('compare <targetChannel> [competitors...]')
+  .description('Benchmark target channel against competitors (duration buckets + topic/formula gaps)')
+  .option('--max <n>', 'Max auto-discovered competitors', '5')
+  .option('--json', 'Output JSON')
+  .action(async (targetChannel, competitors, opts) => {
+    const { db, repo } = createRepo();
+    try {
+      const res = await compareChannels(repo, targetChannel, {
+        competitorInputs: competitors?.length ? competitors : undefined,
+        maxCompetitors: Number(opts.max),
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`# Benchmark: ${res.target.handle ?? res.target.title} vs ${res.competitors.length} competitors`);
+      console.log(`Target: ${fmtNum(res.target.subscribers)} subs | med ${fmtNum(res.target.medianViews)} | ${res.target.uploadsPerWeek} vids/wk`);
+      console.log(`Competitors (${res.competitors.filter((c) => c.coWatched).length} co-watched on YouTube sidebar):`);
+      for (const c of res.competitors) {
+        console.log(`  ${c.coWatched ? '[co-watch] ' : ''}${c.handle ?? c.title}: ${fmtNum(c.subscribers)} subs | med ${fmtNum(c.medianViews)} | ${c.uploadsPerWeek} vids/wk`);
+      }
+      console.log(`\nBest Duration Bucket in Niche: ${res.bestDurationBucket ?? 'n/a'}`);
+      for (const b of res.durationMatrix) {
+        console.log(`  ${b.bucket.padEnd(7)} | target n=${b.targetCount} (${b.targetAvgRatio}x) | comps n=${b.competitorsCount} (${b.competitorsAvgRatio}x)`);
+      }
+      if (res.topicGaps.length > 0) {
+        console.log('\nTopic Gaps:');
+        for (const g of res.topicGaps) console.log(`  [${g.competitorAvgRatio}x] ${g.label} — ${g.exampleTitle}`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('thumb-metrics')
+  .description('Measure thumbnail brightness, contrast, saturation, and dominant colors via sharp')
+  .option('--channel <handle>', 'Channel handle or ID')
+  .option('--query <q>', 'Topic query')
+  .option('--videos <ids...>', 'Explicit video IDs')
+  .option('--max <n>', 'Max videos', '20')
+  .option('--json', 'Output JSON')
+  .action(async (opts) => {
+    const { db, repo } = createRepo();
+    try {
+      const res = await analyzeThumbnailMetrics(repo, {
+        channel: opts.channel,
+        query: opts.query,
+        videoIds: opts.videos,
+        maxVideos: Number(opts.max),
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`# Thumbnail Visual Metrics (${res.analyzedCount} analyzed, ${res.failedIds.length} failed)`);
+      console.log(`Outliers (n=${res.outlierAvg.count}): bright=${res.outlierAvg.brightness} | contrast=${res.outlierAvg.contrast} | sat=${res.outlierAvg.saturation}% | dark=${res.outlierAvg.darkSharePct}%`);
+      console.log(`Baseline (n=${res.baselineAvg.count}): bright=${res.baselineAvg.brightness} | contrast=${res.baselineAvg.contrast} | sat=${res.baselineAvg.saturation}% | dark=${res.baselineAvg.darkSharePct}%`);
+      console.log(`Top Dominant Colors: ${res.topDominantColors.map((c) => `${c.hex}(${c.count})`).join(', ')}`);
+      for (const it of res.items.slice(0, 8)) {
+        console.log(`  ${it.videoId} [${it.tone}] bright=${it.brightness} contrast=${it.contrast} sat=${it.saturation}% dom=${it.dominantHex}`);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('clusters [query]')
+  .description('Cluster videos into topics via TF-IDF cosine similarity with win/flop rates')
+  .option('--channel <handle>', 'Single channel handle or ID')
+  .option('--lang <code>', 'ISO language filter')
+  .option('--json', 'Output JSON')
+  .action(async (query, opts) => {
+    const { db, repo } = createRepo();
+    try {
+      let channelIds: string[] | undefined;
+      if (opts.channel) {
+        const res = await fetchChannelWithVideos(repo, opts.channel, { maxVideos: 60 });
+        channelIds = [res.channel.channelId];
+      }
+      const videos = repo.queryOutliers({ query, channelIds, language: opts.lang, size: 80 });
+      const res = clusterVideosByTopic(videos);
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`# Topic Clusters (${res.clustersCount} clusters from ${res.sampleSize} videos)`);
+      for (const c of res.clusters) {
+        console.log(`  [${c.status}] ${c.label} — n=${c.videoCount} (${c.channelCount} ch) | avg ${c.avgRatio}x | win=${c.winRatePct}% flop=${c.flopRatePct}%`);
       }
     } finally {
       db.close();

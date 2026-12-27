@@ -18,7 +18,13 @@ import {
   runWatchlist,
 } from '../analytics/crawler.js';
 import { aggregateTitleFormulas } from '../analytics/formulas.js';
-import { buildThumbnailContactSheet } from '../analytics/thumbnails.js';
+import { analyzeThumbnailMetrics, buildThumbnailContactSheet } from '../analytics/thumbnails.js';
+import { getVideoHeatmapAnalysis } from '../analytics/heatmap.js';
+import { mineSearchDemand } from '../analytics/demand.js';
+import { mineCommentsBatch } from '../analytics/comments.js';
+import { computeVideoVelocity } from '../analytics/velocity.js';
+import { clusterVideosByTopic } from '../analytics/clustering.js';
+import { compareChannels } from '../analytics/benchmark.js';
 
 function jsonContent(payload: unknown) {
   return {
@@ -40,7 +46,7 @@ export async function startMcpServer(): Promise<void> {
 
   const server = new McpServer({
     name: 'yt-research-local',
-    version: '0.1.0',
+    version: '0.2.0',
   });
 
   server.tool(
@@ -512,6 +518,151 @@ export async function startMcpServer(): Promise<void> {
     async (args) => {
       try {
         return jsonContent(await runWatchlist(repo, args));
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'get_video_heatmap',
+    'Extract YouTube Most Replayed retention heatmap peaks/valleys and chapters aligned with verbatim transcript quotes and exact &t= links.',
+    {
+      videoId: z.string().describe('YouTube 11-char video ID or URL'),
+    },
+    async ({ videoId }) => {
+      try {
+        return jsonContent(await getVideoHeatmapAnalysis(videoId));
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'get_search_autocomplete',
+    'Measure real YouTube search demand via Autocomplete suggestions (supports EN and VI alphabet/modifier expansion), intent classification, and local supply cross-check.',
+    {
+      query: z.string().describe('Seed search keyword'),
+      lang: z.string().optional().describe('ISO language code (e.g. en, vi)'),
+      expand: z.boolean().optional().describe('Expand with modifiers/alphabet (default true)'),
+    },
+    async ({ query, lang, expand }) => {
+      try {
+        return jsonContent(await mineSearchDemand(repo, query, { lang, expand }));
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'mine_comments_batch',
+    'Batch-mine and classify comments across up to 15 videos into top-liked questions, objections, requests, and repeated 2-3 word N-grams (filters spam and creator replies).',
+    {
+      videoIds: z.array(z.string()).optional().describe('Explicit list of video IDs'),
+      channel: z.string().optional().describe('Channel handle or UC ID (picks top outliers + newest)'),
+      query: z.string().optional().describe('Topic query to pick local outliers'),
+      maxVideos: z.number().int().min(1).max(15).optional(),
+      commentsPerVideo: z.number().int().min(10).max(100).optional(),
+    },
+    async (args) => {
+      try {
+        return jsonContent(await mineCommentsBatch(repo, args));
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'get_video_velocity',
+    'Compute Views Per Hour (VPH) and channel-relative velocity ratios to separate rising breakouts (<=14d) from evergreen winners (>=90d).',
+    {
+      query: z.string().optional(),
+      channel: z.string().optional().describe('Analyze velocity for one channel'),
+      language: z.string().optional(),
+      crawlChannels: z.number().int().min(0).max(20).optional(),
+      size: z.number().int().min(1).max(100).optional(),
+    },
+    async ({ query, channel, language, crawlChannels, size }) => {
+      try {
+        if (channel) {
+          const res = await fetchChannelWithVideos(repo, channel, { maxVideos: 60 });
+          const hits = repo.queryOutliers({ channelIds: [res.channel.channelId], size: size ?? 60 });
+          return jsonContent(computeVideoVelocity(hits));
+        }
+        if (query && (crawlChannels ?? 0) > 0) {
+          await crawlNiche(repo, query, { maxChannels: crawlChannels, videosPerChannel: 30, language });
+        }
+        const hits = repo.queryOutliers({ query, language, size: size ?? 80 });
+        return jsonContent(computeVideoVelocity(hits));
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'compare_channels',
+    'Benchmark a target channel against competitors (auto-discovered via watch_next_feed co-watching + TF-IDF if omitted): metrics table, optimal duration-bucket matrix, and topic/formula gaps.',
+    {
+      targetChannel: z.string().describe('Target channel ID, @handle, or URL'),
+      competitors: z.array(z.string()).optional().describe('Optional explicit competitor handles/IDs'),
+      maxCompetitors: z.number().int().min(1).max(10).optional(),
+    },
+    async ({ targetChannel, competitors, maxCompetitors }) => {
+      try {
+        return jsonContent(
+          await compareChannels(repo, targetChannel, {
+            competitorInputs: competitors,
+            maxCompetitors,
+          }),
+        );
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'analyze_thumbnails_metrics',
+    'Quantitatively measure thumbnail brightness, contrast, saturation, tone, and dominant hex colors via sharp, comparing outliers vs baseline videos.',
+    {
+      videoIds: z.array(z.string()).optional(),
+      channel: z.string().optional(),
+      query: z.string().optional(),
+      maxVideos: z.number().int().min(1).max(40).optional(),
+    },
+    async (args) => {
+      try {
+        return jsonContent(await analyzeThumbnailMetrics(repo, args));
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'cluster_niche_topics',
+    'Cluster indexed videos into semantic-like topic groups using zero-dependency TF-IDF cosine similarity, showing win rate, flop rate, and avg outlier ratio per cluster.',
+    {
+      query: z.string().optional(),
+      channel: z.string().optional(),
+      language: z.string().optional(),
+      similarityThreshold: z.number().min(0.05).max(0.8).optional(),
+      maxClusters: z.number().int().min(2).max(20).optional(),
+      size: z.number().int().min(5).max(100).optional(),
+    },
+    async ({ query, channel, language, similarityThreshold, maxClusters, size }) => {
+      try {
+        let channelIds: string[] | undefined;
+        if (channel) {
+          const res = await fetchChannelWithVideos(repo, channel, { maxVideos: 60 });
+          channelIds = [res.channel.channelId];
+        }
+        const videos = repo.queryOutliers({ query, channelIds, language, size: size ?? 80 });
+        return jsonContent(clusterVideosByTopic(videos, { similarityThreshold, maxClusters }));
       } catch (err) {
         return errorContent(err);
       }

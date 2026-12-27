@@ -1,6 +1,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { ResearchRepository } from '../db/repository.js';
+import { fetchChannelWithVideos } from '../youtube/fetchers.js';
+import { mean } from './stats.js';
 
 export interface ContactSheetResult {
   sheetPath: string;
@@ -200,4 +203,191 @@ export async function buildThumbnailContactSheet(
       entries,
     };
   }
+}
+
+export interface ThumbnailMetricItem {
+  videoId: string;
+  title: string;
+  averageViewsRatio: number | null;
+  medianViewsRatio: number | null;
+  isOutlier: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  dominantHex: string;
+  tone: 'dark' | 'mid' | 'bright';
+}
+
+export interface ThumbnailMetricsReport {
+  analyzedCount: number;
+  failedIds: string[];
+  outlierAvg: {
+    count: number;
+    brightness: number | null;
+    contrast: number | null;
+    saturation: number | null;
+    darkSharePct: number | null;
+  };
+  baselineAvg: {
+    count: number;
+    brightness: number | null;
+    contrast: number | null;
+    saturation: number | null;
+    darkSharePct: number | null;
+  };
+  deltas: {
+    brightnessDiff: number | null;
+    contrastDiff: number | null;
+    saturationDiff: number | null;
+  };
+  topDominantColors: Array<{ hex: string; count: number }>;
+  items: ThumbnailMetricItem[];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
+}
+
+export async function analyzeThumbnailMetrics(
+  repo: ResearchRepository,
+  input: { videoIds?: string[]; query?: string; channel?: string; maxVideos?: number },
+): Promise<ThumbnailMetricsReport> {
+  const maxVideos = Math.min(Math.max(input.maxVideos ?? 20, 1), 40);
+  const targets: Array<{
+    videoId: string;
+    title: string;
+    averageViewsRatio: number | null;
+    medianViewsRatio: number | null;
+    isOutlier: boolean;
+  }> = [];
+
+  if (input.videoIds && input.videoIds.length > 0) {
+    for (const id of input.videoIds.slice(0, maxVideos)) {
+      const existing = repo.getVideoById(id);
+      targets.push({
+        videoId: id,
+        title: existing?.title ?? id,
+        averageViewsRatio: existing?.averageViewsRatio ?? null,
+        medianViewsRatio: existing?.medianViewsRatio ?? null,
+        isOutlier: existing?.isOutlier ?? false,
+      });
+    }
+  } else if (input.channel) {
+    const res = await fetchChannelWithVideos(repo, input.channel, { maxVideos: Math.max(maxVideos, 25) });
+    const sorted = [...res.videos].sort((a, b) => (b.averageViewsRatio ?? 0) - (a.averageViewsRatio ?? 0));
+    const half = Math.ceil(maxVideos / 2);
+    const chosen = [...sorted.slice(0, half), ...sorted.slice(-Math.floor(maxVideos / 2))];
+    const seen = new Set<string>();
+    for (const v of chosen) {
+      if (seen.has(v.videoId)) continue;
+      seen.add(v.videoId);
+      targets.push({
+        videoId: v.videoId,
+        title: v.title,
+        averageViewsRatio: v.averageViewsRatio,
+        medianViewsRatio: v.medianViewsRatio,
+        isOutlier: v.isOutlier,
+      });
+    }
+  } else {
+    const hits = repo.queryOutliers({ query: input.query, size: maxVideos });
+    for (const h of hits) {
+      targets.push({
+        videoId: h.videoId,
+        title: h.title,
+        averageViewsRatio: h.averageViewsRatio,
+        medianViewsRatio: h.medianViewsRatio,
+        isOutlier: h.isOutlier,
+      });
+    }
+  }
+
+  const buffers = await fetchBatchWithConcurrency(targets, 5, (t) => fetchThumbnailBuffer(t.videoId));
+  const sharpMod = await import('sharp');
+  const sharp = sharpMod.default;
+
+  const items: ThumbnailMetricItem[] = [];
+  const failedIds: string[] = [];
+  const colorCounts = new Map<string, number>();
+
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    const buf = buffers[i];
+    if (!buf) {
+      failedIds.push(t.videoId);
+      continue;
+    }
+    try {
+      const stats = await sharp(buf).stats();
+      const [rc, gc, bc] = stats.channels;
+      const brightness = Number((0.299 * rc.mean + 0.587 * gc.mean + 0.114 * bc.mean).toFixed(1));
+      const contrast = Number(((rc.stdev + gc.stdev + bc.stdev) / 3).toFixed(1));
+      const maxC = Math.max(rc.mean, gc.mean, bc.mean);
+      const minC = Math.min(rc.mean, gc.mean, bc.mean);
+      const saturation = maxC > 0 ? Number((((maxC - minC) / maxC) * 100).toFixed(1)) : 0;
+      const dominantHex = rgbToHex(stats.dominant.r, stats.dominant.g, stats.dominant.b);
+      const tone: ThumbnailMetricItem['tone'] =
+        brightness < 95 ? 'dark' : brightness <= 160 ? 'mid' : 'bright';
+
+      colorCounts.set(dominantHex, (colorCounts.get(dominantHex) ?? 0) + 1);
+      items.push({
+        videoId: t.videoId,
+        title: t.title,
+        averageViewsRatio: t.averageViewsRatio,
+        medianViewsRatio: t.medianViewsRatio,
+        isOutlier: t.isOutlier,
+        brightness,
+        contrast,
+        saturation,
+        dominantHex,
+        tone,
+      });
+    } catch {
+      failedIds.push(t.videoId);
+    }
+  }
+
+  const summarize = (group: ThumbnailMetricItem[]) => {
+    if (group.length === 0) {
+      return { count: 0, brightness: null, contrast: null, saturation: null, darkSharePct: null };
+    }
+    return {
+      count: group.length,
+      brightness: Number(mean(group.map((g) => g.brightness)).toFixed(1)),
+      contrast: Number(mean(group.map((g) => g.contrast)).toFixed(1)),
+      saturation: Number(mean(group.map((g) => g.saturation)).toFixed(1)),
+      darkSharePct: Math.round((group.filter((g) => g.tone === 'dark').length / group.length) * 100),
+    };
+  };
+
+  const outliers = items.filter(
+    (it) => it.isOutlier || (it.averageViewsRatio ?? 0) >= 1.5 || (it.medianViewsRatio ?? 0) >= 2.0,
+  );
+  const baseline = items.filter((it) => !outliers.includes(it) && (it.averageViewsRatio ?? 1) < 1.1);
+
+  const outlierAvg = summarize(outliers);
+  const baselineAvg = summarize(baseline);
+
+  const diff = (a: number | null, b: number | null) =>
+    a !== null && b !== null ? Number((a - b).toFixed(1)) : null;
+
+  const topDominantColors = [...colorCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([hex, count]) => ({ hex, count }));
+
+  return {
+    analyzedCount: items.length,
+    failedIds,
+    outlierAvg,
+    baselineAvg,
+    deltas: {
+      brightnessDiff: diff(outlierAvg.brightness, baselineAvg.brightness),
+      contrastDiff: diff(outlierAvg.contrast, baselineAvg.contrast),
+      saturationDiff: diff(outlierAvg.saturation, baselineAvg.saturation),
+    },
+    topDominantColors,
+    items,
+  };
 }

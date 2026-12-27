@@ -14,7 +14,7 @@ metadata:
 
 How a video holds attention, mapped from its transcript into a structure the user can reuse. Strong videos cycle through promise, stakes, re-hooks and small payoffs before the final payoff. Showing where each one lands is the point. The hook is the exact first 30 seconds, quoted. Transcripts are free to read.
 
-**Local Data Notes:** `yt-research-local` fetches full timed transcripts (with `json3` fallback) and picks outlier videos + weak comparisons locally at zero cost.
+**Local Data Notes:** Fetches full timed transcripts (`json3` fallback), weak comparisons, and Most Replayed peaks (`get_video_heatmap`) locally.
 
 ## Workflow
 

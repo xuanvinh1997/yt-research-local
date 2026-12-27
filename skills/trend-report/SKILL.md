@@ -14,7 +14,7 @@ metadata:
 
 A dated report on what is winning in a niche right now. Rank winners by ratio, because a video that beats its own channel's average says more than a big view count. A pattern needs three winners from different channels. To explain why one video blew up, compare it with its channel's normal videos.
 
-**Local Data Notes:** `yt-research-local` pulls recent niche outliers, verbatim hooks (`maxSeconds: 45`), thumbnails, and local title formulas at zero credit cost.
+**Local Data Notes:** Combines `search_outliers`, `get_video_velocity` (VPH breakouts), verbatim hooks, thumbnails, and local title formulas.
 
 ## Workflow
 

@@ -17,9 +17,11 @@ import {
 import {
   fetchChannelWithVideos,
   fetchVideoDetails,
+  fetchWatchNextChannelIds,
   searchYouTubeChannels,
   searchYouTubeVideos,
 } from '../youtube/fetchers.js';
+import { buildTfIdfVectors, cosineSimilarity } from './clustering.js';
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -167,6 +169,7 @@ function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
 export interface RelatedChannelHit {
   channel: ChannelRecord;
   similarityScore: number;
+  coWatched: boolean;
   sharedKeywords: string[];
 }
 
@@ -189,12 +192,29 @@ export async function findRelatedChannels(
   const seedKeywords = extractTopTagsFromTitles(seedRes.videos.slice(0, 20).map((v) => v.title), 12);
   const seedTokens = tokenize(seedText);
 
+  // 1. Real YouTube co-watched algorithmic neighbours from watch_next_feed on seed's top 2 videos
+  const coWatchedIds = new Set<string>();
+  const topSeedVideos = [...seedRes.videos]
+    .sort((a, b) => (b.views ?? 0) - (a.views ?? 0))
+    .slice(0, 2);
+  for (const tv of topSeedVideos) {
+    try {
+      const neighbours = await fetchWatchNextChannelIds(tv.videoId);
+      for (const n of neighbours) {
+        if (n.channelId !== seed.channelId) coWatchedIds.add(n.channelId);
+      }
+    } catch {
+      // Optional sidebar signal
+    }
+  }
+
+  // 2. Keyword search candidates
   const queries: string[] = [];
   if (seedKeywords.length >= 2) queries.push(seedKeywords.slice(0, 3).join(' '));
   if (seedKeywords.length >= 5) queries.push(seedKeywords.slice(2, 5).join(' '));
   if (queries.length === 0) queries.push(seed.title);
 
-  const candidateIds = new Set<string>();
+  const candidateIds = new Set<string>(coWatchedIds);
   for (const q of queries) {
     try {
       const [vHits, cHits] = await Promise.all([
@@ -232,24 +252,40 @@ export async function findRelatedChannels(
     }
   });
 
-  const scored: RelatedChannelHit[] = [];
-  for (const ch of fetched) {
+  // 3. Score with TF-IDF cosine similarity + co-watch boost (+0.15)
+  const eligible = fetched.filter((ch) => {
     if (options.subscribersFrom !== undefined && (ch.subscribers ?? 0) < options.subscribersFrom) {
-      continue;
+      return false;
     }
     if (options.subscribersTo !== undefined && (ch.subscribers ?? Infinity) > options.subscribersTo) {
-      continue;
+      return false;
     }
+    return true;
+  });
 
+  const candidateDocs = eligible.map((ch) => {
     const chVideos = repo.getChannelVideos(ch.channelId, false, 20);
-    const chTokens = tokenize(`${ch.title} ${ch.description ?? ''} ${chVideos.map((v) => v.title).join(' ')}`);
-    const sim = jaccardSimilarity(seedTokens, chTokens);
+    return `${ch.title} ${ch.description ?? ''} ${chVideos.map((v) => v.title).join(' ')}`;
+  });
+
+  const allVectors = buildTfIdfVectors([seedText, ...candidateDocs]);
+  const seedVec = allVectors[0];
+
+  const scored: RelatedChannelHit[] = [];
+  for (let i = 0; i < eligible.length; i++) {
+    const ch = eligible[i];
+    const chTokens = tokenize(candidateDocs[i]);
+    const cos = cosineSimilarity(seedVec, allVectors[i + 1]);
+    const jac = jaccardSimilarity(seedTokens, chTokens);
+    const coWatched = coWatchedIds.has(ch.channelId);
+    const combined = cos * 0.7 + jac * 0.3 + (coWatched ? 0.15 : 0);
     const sharedKeywords = [...seedTokens].filter((t) => chTokens.has(t)).slice(0, 8);
 
-    if (sim >= minSimilarity) {
+    if (combined >= minSimilarity || coWatched) {
       scored.push({
         channel: ch,
-        similarityScore: Number(sim.toFixed(3)),
+        similarityScore: Number(Math.min(1, combined).toFixed(3)),
+        coWatched,
         sharedKeywords,
       });
     }

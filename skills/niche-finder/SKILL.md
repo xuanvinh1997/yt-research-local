@@ -14,7 +14,7 @@ metadata:
 
 The product is new channel ideas, not a list of channels that already exist. Start from a deep sample of channels that are breaking out or already earning. Then bend what works: twist a format, merge two formats, or carry a format to an audience or topic where it is missing.
 
-**Local Data Notes:** `yt-research-local` discovers channels on demand from seed topics or broad keywords via `crawl_niche` (0 credits). RPM and revenue bands are heuristic estimates.
+**Local Data Notes:** Combines `crawl_niche` supply discovery with `get_search_autocomplete` demand and `cluster_niche_topics` (0 credits). RPM is heuristic.
 
 ## Workflow
 

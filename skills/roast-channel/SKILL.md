@@ -16,7 +16,7 @@ A blunt read of any channel. Its median views against its last few uploads show 
 
 The best videos usually rest on an asset only this creator has: a job, a life story, insider trust, credentials, a subculture they belong to, or a hard skill. YouTube also groups videos by who watches them together, so every channel has neighbours. The names, brands, tools and known ideas in a title or thumbnail are anchors: they tell YouTube which viewer to send. A hit with the wrong anchor can bring viewers the rest of the channel does not serve.
 
-**Local Data Notes:** `yt-research-local` compares the channel against local neighbours found via `search_related_channels` and checks thumbnails via `build_thumbnail_sheet`.
+**Local Data Notes:** Uses `compare_channels` (`watch_next_feed` co-watched neighbours, duration matrix, gaps) and `build_thumbnail_sheet` locally.
 
 ## Workflow
 
