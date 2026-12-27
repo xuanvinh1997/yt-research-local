@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.db
+*.db-wal
+*.db-shm
+watchlist/
+.cache/
+*.png
+!assets/*.png
+.DS_Store

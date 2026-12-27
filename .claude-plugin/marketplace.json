@@ -1,0 +1,16 @@
+{
+  "name": "yt-research-local",
+  "description": "Zero-credit local YouTube research plugin for Claude Code",
+  "owner": {
+    "name": "yt-research-local"
+  },
+  "plugins": [
+    {
+      "name": "yt-research-local",
+      "source": "./",
+      "description": "YouTube research skills, six agency agents, and local stdio MCP server powered by youtubei.js + SQLite.",
+      "category": "research",
+      "tags": ["youtube", "mcp", "research", "local"]
+    }
+  ]
+}

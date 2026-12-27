@@ -1,0 +1,65 @@
+{
+  "name": "yt-research-local",
+  "version": "0.1.0",
+  "description": "Free, zero-credit local YouTube research MCP server, CLI, and 18 AI agent skills powered by youtubei.js and SQLite.",
+  "type": "module",
+  "license": "MIT",
+  "author": "xuanvinh1997",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xuanvinh1997/yt-research-local.git"
+  },
+  "homepage": "https://github.com/xuanvinh1997/yt-research-local#readme",
+  "bugs": {
+    "url": "https://github.com/xuanvinh1997/yt-research-local/issues"
+  },
+  "keywords": [
+    "youtube",
+    "youtube-research",
+    "mcp",
+    "mcp-server",
+    "ai-agents",
+    "agent-skills",
+    "youtubei",
+    "sqlite",
+    "cli",
+    "zero-credit"
+  ],
+  "bin": {
+    "yt-research": "./dist/cli/index.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "agents",
+    "playbooks",
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "validate": "node scripts/validate-skills.mjs",
+    "mcp": "node dist/cli/index.js mcp",
+    "dev": "tsx src/cli/index.ts",
+    "install:agy": "node scripts/install-agy.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "commander": "^15.1.0",
+    "sharp": "^0.35.6",
+    "youtubei.js": "^18.3.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}
