@@ -72,7 +72,7 @@ channel,url,subscribers,median_views,audience,sponsors_now,fit_score,contact
 
 ## Common Pitfalls
 
-- Do not search without `classificationQuality` at `"neutral"` or above, or set `publishedAtFrom` on the channel search: it keeps only new channels.
+- Do not confuse `publishedAtFrom` (recent uploads) with `joinedDateFrom` (newly created channels), and skip low-effort spam channels manually.
 - Do not present audience estimates as facts. Ask the creator for an analytics screenshot before paying.
 - Do not trust the language tag for the audience's country. It can call a Hindi or Urdu video English.
 - Do not list made-for-kids channels, dormant channels (no upload in about a month), or channels whose views swing wildly.

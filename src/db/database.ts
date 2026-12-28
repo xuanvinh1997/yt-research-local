@@ -17,16 +17,26 @@ export class LocalDatabase {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.configure();
-    this.migrate();
+    try {
+      this.configure();
+      this.migrate();
+    } catch (error) {
+      try {
+        this.db.close();
+      } catch {
+        // Ignore close error during failed init
+      }
+      throw error;
+    }
   }
 
   private configure(): void {
+    this.db.exec('PRAGMA busy_timeout = 10000;');
     if (this.path !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');
+      this.db.exec('PRAGMA synchronous = NORMAL;');
     }
     this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec('PRAGMA busy_timeout = 5000;');
   }
 
   private migrate(): void {
@@ -53,6 +63,7 @@ export class LocalDatabase {
         adsense_detected INTEGER,
         monetization_changed_at TEXT,
         is_terminated INTEGER NOT NULL DEFAULT 0,
+        is_stub INTEGER NOT NULL DEFAULT 0,
         is_faceless INTEGER,
         made_with_ai INTEGER,
         detections_json TEXT NOT NULL DEFAULT '{}',
@@ -153,31 +164,66 @@ export class LocalDatabase {
         description,
         tags
       );
+
+      CREATE TRIGGER IF NOT EXISTS trg_channels_ad AFTER DELETE ON channels BEGIN
+        DELETE FROM channels_fts WHERE channel_id = old.channel_id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_videos_ad AFTER DELETE ON videos BEGIN
+        DELETE FROM videos_fts WHERE video_id = old.video_id;
+      END;
     `);
 
     // Safe additive migrations for existing local SQLite caches
     this.ensureColumn('channels', 'primary_language', 'TEXT');
     this.ensureColumn('channels', 'recent_median_views', 'REAL');
+    this.ensureColumn('channels', 'is_stub', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('channels', 'is_faceless', 'INTEGER');
     this.ensureColumn('channels', 'made_with_ai', 'INTEGER');
     this.ensureColumn('videos', 'median_views_ratio', 'REAL');
   }
 
+  private txDepth = 0;
+
   private ensureColumn(table: string, column: string, definition: string): void {
+    if (!/^[a-z_][a-z0-9_]*$/i.test(table) || !/^[a-z_][a-z0-9_]*$/i.test(column)) {
+      throw new Error(`Invalid SQL identifier: ${table}.${column}`);
+    }
     const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
     if (cols.some((c) => c.name === column)) return;
-    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    try {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/duplicate column name/i.test(msg)) {
+        throw error;
+      }
+    }
   }
 
   public transaction<T>(fn: () => T): T {
-    this.db.exec('BEGIN;');
+    const isTopLevel = this.txDepth === 0;
+    const spName = `sp_${this.txDepth}`;
+    this.txDepth++;
+    this.db.exec(isTopLevel ? 'BEGIN IMMEDIATE;' : `SAVEPOINT ${spName};`);
     try {
       const result = fn();
-      this.db.exec('COMMIT;');
+      this.db.exec(isTopLevel ? 'COMMIT;' : `RELEASE SAVEPOINT ${spName};`);
       return result;
     } catch (error) {
-      this.db.exec('ROLLBACK;');
+      try {
+        if (isTopLevel) {
+          this.db.exec('ROLLBACK;');
+        } else {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${spName};`);
+          this.db.exec(`RELEASE SAVEPOINT ${spName};`);
+        }
+      } catch {
+        // Guard against SQLite auto-rollback leaving no active transaction
+      }
       throw error;
+    } finally {
+      this.txDepth--;
     }
   }
 

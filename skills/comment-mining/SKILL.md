@@ -54,7 +54,7 @@ What the audience asks, objects to and wants next, in their own words. Likes are
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above, or the results fill with low-effort videos.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), and skip low-effort outlier noise.
 - Do not present a paraphrase as a quote.
 - Do not call something a theme unless it appears under 3 or more videos. Under one video, it is a reaction to that video.
 - Do not rank spam. Book promos and bots often collect many likes.

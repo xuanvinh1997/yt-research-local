@@ -66,7 +66,7 @@ A dated report on what is winning in a niche right now. Rank winners by ratio, b
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above, or the results fill with low-effort videos.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), and skip low-effort outlier noise.
 - Do not promise the user a small channel's multiple. It proves a format, not an expected result.
 - Do not count videos for another audience or language, the user's sister channels, or paid placements (huge views, almost no likes) as winners. The language tag can call a Hindi or Urdu video English, so check the title and thumbnail.
 - Do not copy a winner's title. Keep what made it work and change the topic.

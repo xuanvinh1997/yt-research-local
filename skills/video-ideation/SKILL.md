@@ -62,7 +62,7 @@ Potential and fit are judgment calls: High, Medium or Low.
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above, or the results fill with low-effort videos.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), and skip low-effort outlier noise when picking proof.
 - Do not take proof from another audience or language, from sister channels, or from paid placements (huge views, almost no likes). Outlier hits carry no audience data, so judge it from the title and thumbnail; the language tag can call a Hindi or Urdu video English.
 - Do not trust ratios from channels with a few hundred subscribers.
 - Do not mix in Shorts, and do not pitch a video the channel already made.

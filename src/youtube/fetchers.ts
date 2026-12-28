@@ -1,6 +1,7 @@
 import type {
   ChannelRecord,
   CommentItem,
+  CommentsFetchResult,
   ExternalLink,
   SponsorRecord,
   TranscriptEvent,
@@ -33,6 +34,40 @@ import {
 } from './client.js';
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const VIDEO_INFO_TTL_MS = 60 * 1000; // 60s singleflight cache for video info calls
+
+const videoInfoCache = new Map<string, { expiresAt: number; promise: Promise<unknown> }>();
+
+async function cachedVideoCall<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const existing = videoInfoCache.get(key);
+  if (existing && existing.expiresAt > now) {
+    return existing.promise as Promise<T>;
+  }
+  const promise = fn().catch((err) => {
+    videoInfoCache.delete(key);
+    throw err;
+  });
+  videoInfoCache.set(key, { expiresAt: now + VIDEO_INFO_TTL_MS, promise });
+  if (videoInfoCache.size > 100) {
+    for (const [k, v] of videoInfoCache.entries()) {
+      if (v.expiresAt <= now) videoInfoCache.delete(k);
+    }
+  }
+  return promise;
+}
+
+async function getBasicInfoCached(yt: Awaited<ReturnType<typeof getInnertube>>, videoId: string, client?: 'ANDROID') {
+  const key = `basic:${videoId}:${client ?? 'WEB'}`;
+  return cachedVideoCall(key, () =>
+    runPaced(() => (client ? yt.getBasicInfo(videoId, { client }) : yt.getBasicInfo(videoId))),
+  );
+}
+
+async function getFullInfoCached(yt: Awaited<ReturnType<typeof getInnertube>>, videoId: string) {
+  const key = `full:${videoId}`;
+  return cachedVideoCall(key, () => runPaced(() => yt.getInfo(videoId)));
+}
 
 function extractHandle(metadata: Record<string, unknown>, channelId: string): string | null {
   const vanityUrl = typeof metadata.vanity_channel_url === 'string' ? metadata.vanity_channel_url : '';
@@ -221,17 +256,20 @@ export async function checkAdsenseHint(
   channelId: string,
   recentVideoIds: string[] = [],
 ): Promise<boolean | null> {
-  // Step A: Channel page HTML flags
+  // Step A: Channel page HTML flags (routed through runPaced)
   try {
-    const res = await fetch(`https://www.youtube.com/channel/${channelId}`, {
-      signal: AbortSignal.timeout(5000),
-      headers: {
-        'User-Agent': BROWSER_UA,
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
-    });
-    if (res.ok) {
-      const html = await res.text();
+    const html = await runPaced(async () => {
+      const res = await fetch(`https://www.youtube.com/channel/${channelId}`, {
+        signal: AbortSignal.timeout(5000),
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (!res.ok) return '';
+      return await res.text();
+    }, 1, 8000);
+    if (html) {
       if (/"key":"is_monetization_enabled","value":"true"/i.test(html) || /"key":"yt_ad","value":"1"/i.test(html)) {
         return true;
       }
@@ -244,21 +282,24 @@ export async function checkAdsenseHint(
   }
 
   // Step B: Watch-page playerResponse.adPlacements / yt_ad fallback on up to 2 newest videos
+  // NOTE: YouTube's "Right to Monetize" ToS can serve ads on non-YPP channels too — treat as a hint only.
   let validWatchPages = 0;
   let explicitFalseCount = 0;
   for (const vid of recentVideoIds.slice(0, 2)) {
     if (!vid || vid.length !== 11) continue;
     try {
-      const res = await fetch(`https://www.youtube.com/watch?v=${vid}`, {
-        signal: AbortSignal.timeout(6000),
-        headers: {
-          'User-Agent': BROWSER_UA,
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-      });
-      if (!res.ok) continue;
-      const html = await res.text();
-      if (!html.includes('ytInitialPlayerResponse')) continue;
+      const html = await runPaced(async () => {
+        const res = await fetch(`https://www.youtube.com/watch?v=${vid}`, {
+          signal: AbortSignal.timeout(6000),
+          headers: {
+            'User-Agent': BROWSER_UA,
+            'Accept-Language': 'en-US,en;q=0.9',
+          },
+        });
+        if (!res.ok) return '';
+        return await res.text();
+      }, 1, 9000);
+      if (!html || !html.includes('ytInitialPlayerResponse')) continue;
       validWatchPages++;
 
       if (
@@ -290,6 +331,7 @@ export interface FetchChannelOptions {
   forceRefresh?: boolean;
   cacheTtlMs?: number;
   skipAdsenseCheck?: boolean;
+  persist?: boolean;
 }
 
 export interface FetchChannelResult {
@@ -306,14 +348,18 @@ export async function fetchChannelWithVideos(
 ): Promise<FetchChannelResult> {
   const maxVideos = Math.min(Math.max(options.maxVideos ?? 120, 5), 120);
   const ttlMs = options.cacheTtlMs ?? CACHE_TTL_MS;
+  const shouldPersist = options.persist ?? true;
 
   if (!options.forceRefresh) {
     const cached = repo.getChannelByIdOrHandle(input);
-    if (cached && !cached.isTerminated) {
+    if (cached && !cached.isTerminated && !cached.isStub) {
       const age = Date.now() - Date.parse(cached.lastFetchedAt);
       if (Number.isFinite(age) && age < ttlMs) {
         const cachedVideos = repo.getChannelVideos(cached.channelId, false, maxVideos);
-        if (cachedVideos.length > 0) {
+        const hasEnough =
+          cachedVideos.length >= maxVideos ||
+          (cached.videoCount !== null && cached.videoCount > 0 && cachedVideos.length >= Math.min(cached.videoCount, maxVideos));
+        if (cachedVideos.length > 0 && hasEnough) {
           return { channel: cached, videos: cachedVideos, source: 'cache' };
         }
       }
@@ -508,15 +554,16 @@ export async function fetchChannelWithVideos(
     country,
     primaryLanguage,
     links,
-    averageViews: outlierStats.averageViews,
-    medianViews: outlierStats.medianViews,
-    recentMedianViews: outlierStats.recentMedianViews,
+    averageViews: rawVideos.length > 0 ? outlierStats.averageViews : null,
+    medianViews: rawVideos.length > 0 ? outlierStats.medianViews : null,
+    recentMedianViews: rawVideos.length > 0 ? outlierStats.recentMedianViews : null,
     viewsToSubsRatio,
     variationCoefficient: outlierStats.variationCoefficient,
     positiveOutliersCount: outlierStats.positiveOutliersCount,
     adsenseDetected,
     monetizationChangedAt: null,
     isTerminated: false,
+    isStub: false,
     isFaceless: formatSignals.isFaceless,
     madeWithAi: formatSignals.madeWithAi,
     detections,
@@ -528,6 +575,14 @@ export async function fetchChannelWithVideos(
     firstSeenAt: nowIso,
     lastFetchedAt: nowIso,
   };
+
+  if (!shouldPersist) {
+    return {
+      channel: channelRecord,
+      videos: outlierStats.videos,
+      source: 'live',
+    };
+  }
 
   const savedChannel = repo.upsertChannel(channelRecord);
   repo.upsertVideos(outlierStats.videos);
@@ -619,7 +674,7 @@ export async function fetchVideoDetails(
 }> {
   const videoId = parseVideoId(input);
   const yt = await getInnertube();
-  const info = await runPaced(() => yt.getBasicInfo(videoId));
+  const info = await getBasicInfoCached(yt, videoId);
   const basic = (info.basic_info ?? {}) as Record<string, unknown>;
   const nowIso = new Date().toISOString();
 
@@ -640,7 +695,7 @@ export async function fetchVideoDetails(
   // Enrich missing likes / audio language via ANDROID client (reliable without player JS)
   if (likes === null || defaultAudioLanguage === null) {
     try {
-      const androidInfo = await runPaced(() => yt.getBasicInfo(videoId, { client: 'ANDROID' }));
+      const androidInfo = await getBasicInfoCached(yt, videoId, 'ANDROID');
       const aBasic = (androidInfo.basic_info ?? {}) as Record<string, unknown>;
       if (likes === null) {
         const aLikes = typeof aBasic.like_count === 'number' ? aBasic.like_count : parseCount(aBasic.like_count);
@@ -664,7 +719,7 @@ export async function fetchVideoDetails(
   // Exact integer like count from web getInfo() primary_info button accessibility text
   if (likes === null) {
     try {
-      const fullInfo = await runPaced(() => yt.getInfo(videoId));
+      const fullInfo = await getFullInfoCached(yt, videoId);
       const buttons = (
         fullInfo as unknown as {
           primary_info?: {
@@ -761,6 +816,7 @@ export async function fetchVideoDetails(
         adsenseDetected: null,
         monetizationChangedAt: null,
         isTerminated: false,
+        isStub: true,
         detections: groupDetections([]),
         estimatedRpmLow: null,
         estimatedRpmHigh: null,
@@ -847,18 +903,21 @@ export async function fetchVideoTranscript(
       : `${preferred.base_url}&fmt=json3`;
 
     try {
-      const res = await fetch(json3Url, {
-        signal: AbortSignal.timeout(10000),
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-      });
-      if (!res.ok) return false;
-      const data = (await res.json()) as {
-        events?: Array<{
-          tStartMs?: number;
-          dDurationMs?: number;
-          segs?: Array<{ utf8?: string }>;
-        }>;
-      };
+      const data = await runPaced(async () => {
+        const res = await fetch(json3Url, {
+          signal: AbortSignal.timeout(10000),
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+        });
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          events?: Array<{
+            tStartMs?: number;
+            dDurationMs?: number;
+            segs?: Array<{ utf8?: string }>;
+          }>;
+        };
+      }, 1, 12000);
+      if (!data) return false;
       for (const ev of data.events ?? []) {
         const text = (ev.segs ?? [])
           .map((s) => s.utf8 ?? '')
@@ -880,7 +939,7 @@ export async function fetchVideoTranscript(
 
   // Primary: ANDROID client caption tracks (most reliable without player JS)
   try {
-    const androidInfo = await runPaced(() => yt.getBasicInfo(videoId, { client: 'ANDROID' }));
+    const androidInfo = await getBasicInfoCached(yt, videoId, 'ANDROID');
     await loadFromCaptionTracks(androidInfo);
   } catch {
     // Fall through to web getInfo
@@ -889,7 +948,7 @@ export async function fetchVideoTranscript(
   // Fallback: default web getInfo().getTranscript() or web caption_tracks
   if (events.length === 0) {
     try {
-      const info = await runPaced(() => yt.getInfo(videoId));
+      const info = await getFullInfoCached(yt, videoId);
       try {
         const tr = await runPaced(() => info.getTranscript());
         const segments =
@@ -958,7 +1017,7 @@ export async function fetchVideoTranscript(
 export async function fetchVideoComments(
   input: string,
   limit = 100,
-): Promise<{ videoId: string; comments: CommentItem[]; disabled: boolean }> {
+): Promise<CommentsFetchResult> {
   const videoId = parseVideoId(input);
   const yt = await getInnertube();
 
@@ -1017,7 +1076,7 @@ export async function fetchVideoComments(
     if (/disabled|no comments|turned off|not found|unavailable/i.test(msg)) {
       return { videoId, comments: [], disabled: true };
     }
-    return { videoId, comments: [], disabled: true };
+    return { videoId, comments: [], disabled: false, error: msg };
   }
 }
 
@@ -1142,7 +1201,7 @@ export async function searchYouTubeChannels(
     const title = textOf(authorObj.name) || textOf(ch.title) || channelId;
     const url = typeof authorObj.url === 'string' ? authorObj.url : '';
     const handle = url.match(/\/(@[A-Za-z0-9._-]+)/)?.[1] ?? null;
-    const subscribers = parseCount(textOf(ch.subscriber_count) || textOf(ch.video_count));
+    const subscribers = parseCount(textOf(ch.subscriber_count));
 
     hits.push({ channelId, title, handle, subscribers });
     if (hits.length >= limit) break;
@@ -1171,7 +1230,7 @@ export async function fetchVideoHeatmapAndChapters(input: string): Promise<{
 }> {
   const videoId = parseVideoId(input);
   const yt = await getInnertube();
-  const info = await runPaced(() => yt.getInfo(videoId));
+  const info = await getFullInfoCached(yt, videoId);
 
   const basic = (info.basic_info ?? {}) as Record<string, unknown>;
   const title = typeof basic.title === 'string' ? basic.title : videoId;
@@ -1262,9 +1321,42 @@ export interface WatchNextNeighbour {
 export async function fetchWatchNextChannelIds(input: string): Promise<WatchNextNeighbour[]> {
   const videoId = parseVideoId(input);
   const yt = await getInnertube();
-  const info = await runPaced(() => yt.getInfo(videoId));
+  const info = await getFullInfoCached(yt, videoId);
   const feed = (info as unknown as { watch_next_feed?: Array<Record<string, unknown>> })?.watch_next_feed;
   if (!Array.isArray(feed)) return [];
+
+  const extractChannelIdFromItem = (item: Record<string, unknown>): string => {
+    const directAuthor = item.author as Record<string, unknown> | undefined;
+    if (typeof directAuthor?.id === 'string' && /^UC[\w-]{22}$/.test(directAuthor.id)) {
+      return directAuthor.id;
+    }
+    const endpoint = directAuthor?.endpoint as Record<string, unknown> | undefined;
+    const epPayload = endpoint?.payload as Record<string, unknown> | undefined;
+    if (typeof epPayload?.browseId === 'string' && /^UC[\w-]{22}$/.test(epPayload.browseId)) {
+      return epPayload.browseId;
+    }
+    const meta = item.metadata as Record<string, unknown> | undefined;
+    const imgEndpoint = (meta?.image as Record<string, unknown> | undefined)?.endpoint as Record<string, unknown> | undefined;
+    const imgPayload = imgEndpoint?.payload as Record<string, unknown> | undefined;
+    if (typeof imgPayload?.browseId === 'string' && /^UC[\w-]{22}$/.test(imgPayload.browseId)) {
+      return imgPayload.browseId;
+    }
+    const rows = ((meta?.metadata as Record<string, unknown> | undefined)?.metadata_rows as Array<Record<string, unknown>> | undefined) ?? [];
+    for (const row of rows) {
+      const parts = (row.metadata_parts as Array<Record<string, unknown>> | undefined) ?? [];
+      for (const part of parts) {
+        const textObj = part.text as Record<string, unknown> | undefined;
+        const pEp = (textObj?.endpoint as Record<string, unknown> | undefined)?.payload as Record<string, unknown> | undefined;
+        if (typeof pEp?.browseId === 'string' && /^UC[\w-]{22}$/.test(pEp.browseId)) {
+          return pEp.browseId;
+        }
+      }
+    }
+    // Safe targeted fallback (bounded)
+    const serialized = JSON.stringify(item);
+    const match = serialized.match(/"browseId":"(UC[\w-]{22})"/);
+    return match?.[1] ?? '';
+  };
 
   const results: WatchNextNeighbour[] = [];
   const seenVideos = new Set<string>();
@@ -1278,9 +1370,7 @@ export async function fetchWatchNextChannelIds(input: string): Promise<WatchNext
             : '';
       if (!vid || vid.length !== 11 || seenVideos.has(vid)) continue;
 
-      const serialized = JSON.stringify(item);
-      const match = serialized.match(/"browseId":"(UC[\w-]{22})"/);
-      const channelId = match?.[1] ?? '';
+      const channelId = extractChannelIdFromItem(item);
       if (!channelId) continue;
 
       const meta = (item.metadata ?? {}) as Record<string, unknown>;

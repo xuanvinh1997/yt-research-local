@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { ResearchRepository } from '../db/repository.js';
+import { parseVideoId } from '../youtube/client.js';
 import { fetchChannelWithVideos } from '../youtube/fetchers.js';
 import { mean } from './stats.js';
 
@@ -18,8 +19,37 @@ const THUMB_W = 320;
 const THUMB_H = 180;
 const COLS = 5;
 const GAP = 8;
+const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function assertAllowedOutputPath(outputPath: string, allowedRoots?: string[]): string {
+  const abs = resolve(outputPath);
+  if (!allowedRoots || allowedRoots.length === 0) return abs;
+  const ok = allowedRoots.some((root) => {
+    const absRoot = resolve(root);
+    return abs === absRoot || abs.startsWith(`${absRoot}/`);
+  });
+  if (!ok) {
+    throw new Error(`Output path is outside allowed roots: ${outputPath}`);
+  }
+  return abs;
+}
+
+function normalizeValidVideoId(raw: string): string | null {
+  const id = parseVideoId(raw);
+  return VIDEO_ID_RE.test(id) ? id : null;
+}
 
 async function fetchThumbnailBuffer(videoId: string): Promise<Buffer | null> {
+  if (!VIDEO_ID_RE.test(videoId)) return null;
   const url = `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
   try {
     const res = await fetch(url, {
@@ -70,13 +100,15 @@ function buildHtmlSheet(
   htmlPath: string,
 ): void {
   const cards = entries
-    .map(
-      (e) => `<a class="card" href="https://www.youtube.com/watch?v=${e.videoId}" target="_blank">
+    .map((e) => {
+      const safeId = escapeHtml(e.videoId);
+      const safeUrl = escapeHtml(e.thumbnailUrl);
+      return `<a class="card" href="https://www.youtube.com/watch?v=${safeId}" target="_blank" rel="noopener noreferrer">
       <span class="badge">#${e.index}</span>
-      <img src="${e.thumbnailUrl}" alt="${e.videoId}" loading="lazy" />
-      <span class="id">${e.videoId}</span>
-    </a>`,
-    )
+      <img src="${safeUrl}" alt="${safeId}" loading="lazy" />
+      <span class="id">${safeId}</span>
+    </a>`;
+    })
     .join('\n');
 
   const html = `<!doctype html>
@@ -109,18 +141,32 @@ ${cards}
 export async function buildThumbnailContactSheet(
   videoIds: string[],
   outputPath?: string,
-  options: { cols?: number } = {},
+  options: { cols?: number; allowedRoots?: string[] } = {},
 ): Promise<ContactSheetResult> {
-  const uniqueIds = [...new Set(videoIds.map((id) => id.trim()).filter(Boolean))].slice(0, 60);
+  const uniqueIds: string[] = [];
+  const failedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of videoIds) {
+    const valid = normalizeValidVideoId(raw);
+    if (!valid) {
+      if (raw.trim()) failedIds.push(raw.trim().slice(0, 32));
+      continue;
+    }
+    if (seen.has(valid)) continue;
+    seen.add(valid);
+    uniqueIds.push(valid);
+    if (uniqueIds.length >= 60) break;
+  }
+
   const cols = options.cols ?? COLS;
-  const targetPng =
+  const rawTarget =
     outputPath || join(homedir(), '.yt-research-local', 'sheets', `sheet-${Date.now()}.png`);
+  const checkedTarget = assertAllowedOutputPath(rawTarget, options.allowedRoots);
+  const targetPng = /\.png$/i.test(checkedTarget) ? checkedTarget : `${checkedTarget}.png`;
   const targetHtml = targetPng.replace(/\.png$/i, '.html');
   mkdirSync(dirname(targetPng), { recursive: true });
 
   const buffers = await fetchBatchWithConcurrency(uniqueIds, 5, (id) => fetchThumbnailBuffer(id));
-
-  const failedIds: string[] = [];
   const loaded: Array<{ index: number; videoId: string; buffer: Buffer; thumbnailUrl: string }> = [];
 
   uniqueIds.forEach((id, i) => {
@@ -249,6 +295,54 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
 }
 
+function srgbToLinear(channel255: number): number {
+  const s = channel255 / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+export function computePerPixelImageMetrics(raw: Buffer, channels: number): {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+} {
+  const pixelCount = Math.floor(raw.length / channels);
+  if (pixelCount <= 0) {
+    return { brightness: 0, contrast: 0, saturation: 0 };
+  }
+
+  let lumSum = 0;
+  let lumSqSum = 0;
+  let satSum = 0;
+
+  for (let i = 0; i < raw.length - (channels - 1); i += channels) {
+    const r = raw[i];
+    const g = raw[i + 1];
+    const b = raw[i + 2];
+
+    // Linearized BT.709 luminance mapped to perceived 0..255 scale
+    const linY = 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+    const luma = Math.sqrt(Math.max(0, linY)) * 255;
+    lumSum += luma;
+    lumSqSum += luma * luma;
+
+    // True per-pixel HSV saturation (avoids complementary neon colors cancelling in global RGB mean)
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    satSum += maxC > 0 ? (maxC - minC) / maxC : 0;
+  }
+
+  const meanLum = lumSum / pixelCount;
+  const variance = Math.max(0, lumSqSum / pixelCount - meanLum * meanLum);
+  const rmsContrast = Math.sqrt(variance);
+  const meanSatPct = (satSum / pixelCount) * 100;
+
+  return {
+    brightness: Number(meanLum.toFixed(1)),
+    contrast: Number(rmsContrast.toFixed(1)),
+    saturation: Number(meanSatPct.toFixed(1)),
+  };
+}
+
 export async function analyzeThumbnailMetrics(
   repo: ResearchRepository,
   input: { videoIds?: string[]; query?: string; channel?: string; maxVideos?: number },
@@ -263,7 +357,9 @@ export async function analyzeThumbnailMetrics(
   }> = [];
 
   if (input.videoIds && input.videoIds.length > 0) {
-    for (const id of input.videoIds.slice(0, maxVideos)) {
+    for (const rawId of input.videoIds.slice(0, maxVideos)) {
+      const id = normalizeValidVideoId(rawId);
+      if (!id) continue;
       const existing = repo.getVideoById(id);
       targets.push({
         videoId: id,
@@ -319,16 +415,14 @@ export async function analyzeThumbnailMetrics(
       continue;
     }
     try {
-      const stats = await sharp(buf).stats();
-      const [rc, gc, bc] = stats.channels;
-      const brightness = Number((0.299 * rc.mean + 0.587 * gc.mean + 0.114 * bc.mean).toFixed(1));
-      const contrast = Number(((rc.stdev + gc.stdev + bc.stdev) / 3).toFixed(1));
-      const maxC = Math.max(rc.mean, gc.mean, bc.mean);
-      const minC = Math.min(rc.mean, gc.mean, bc.mean);
-      const saturation = maxC > 0 ? Number((((maxC - minC) / maxC) * 100).toFixed(1)) : 0;
+      const [stats, rawRes] = await Promise.all([
+        sharp(buf).stats(),
+        sharp(buf).resize(160, 90, { fit: 'cover' }).removeAlpha().raw().toBuffer({ resolveWithObject: true }),
+      ]);
+      const metrics = computePerPixelImageMetrics(rawRes.data, rawRes.info.channels);
       const dominantHex = rgbToHex(stats.dominant.r, stats.dominant.g, stats.dominant.b);
       const tone: ThumbnailMetricItem['tone'] =
-        brightness < 95 ? 'dark' : brightness <= 160 ? 'mid' : 'bright';
+        metrics.brightness < 95 ? 'dark' : metrics.brightness <= 160 ? 'mid' : 'bright';
 
       colorCounts.set(dominantHex, (colorCounts.get(dominantHex) ?? 0) + 1);
       items.push({
@@ -337,9 +431,9 @@ export async function analyzeThumbnailMetrics(
         averageViewsRatio: t.averageViewsRatio,
         medianViewsRatio: t.medianViewsRatio,
         isOutlier: t.isOutlier,
-        brightness,
-        contrast,
-        saturation,
+        brightness: metrics.brightness,
+        contrast: metrics.contrast,
+        saturation: metrics.saturation,
         dominantHex,
         tone,
       });
@@ -362,9 +456,12 @@ export async function analyzeThumbnailMetrics(
   };
 
   const outliers = items.filter(
-    (it) => it.isOutlier || (it.averageViewsRatio ?? 0) >= 1.5 || (it.medianViewsRatio ?? 0) >= 2.0,
+    (it) => it.isOutlier || (it.averageViewsRatio !== null && it.averageViewsRatio >= 1.5) || (it.medianViewsRatio !== null && it.medianViewsRatio >= 2.0),
   );
-  const baseline = items.filter((it) => !outliers.includes(it) && (it.averageViewsRatio ?? 1) < 1.1);
+  // Exclude items with null averageViewsRatio so unindexed videoIds do not pollute baselineAvg
+  const baseline = items.filter(
+    (it) => !outliers.includes(it) && it.averageViewsRatio !== null && it.averageViewsRatio < 1.1,
+  );
 
   const outlierAvg = summarize(outliers);
   const baselineAvg = summarize(baseline);

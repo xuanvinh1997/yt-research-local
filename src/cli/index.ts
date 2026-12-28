@@ -24,7 +24,24 @@ import { computeVideoVelocity } from '../analytics/velocity.js';
 import { clusterVideosByTopic } from '../analytics/clustering.js';
 import { compareChannels } from '../analytics/benchmark.js';
 import { startMcpServer } from '../mcp/server.js';
+import { getPackageVersion } from '../version.js';
 import type { RecencyToken, SponsorType } from '../types.js';
+
+function parseIntOpt(value: string, label: string, min = 0, max = 1_000_000): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(`Invalid ${label}: "${value}" (expected integer between ${min} and ${max})`);
+  }
+  return n;
+}
+
+function parseNumOpt(value: string, label: string, min = 0, max = 1_000_000_000): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min || n > max) {
+    throw new Error(`Invalid ${label}: "${value}" (expected finite number between ${min} and ${max})`);
+  }
+  return n;
+}
 
 function fmtNum(n: number | null | undefined): string {
   if (n === null || n === undefined) return 'n/a';
@@ -44,7 +61,7 @@ const program = new Command();
 program
   .name('yt-research')
   .description('Zero-credit local YouTube Research MCP server and CLI (youtubei.js + SQLite)')
-  .version('0.3.0');
+  .version(getPackageVersion());
 
 program
   .command('mcp')
@@ -87,7 +104,7 @@ program
     const { db, repo } = createRepo();
     try {
       const res = await fetchChannelWithVideos(repo, handleOrId, {
-        maxVideos: Number(opts.videos),
+        maxVideos: parseIntOpt(opts.videos, '--videos', 5, 120),
         forceRefresh: Boolean(opts.refresh),
       });
       if (opts.json) {
@@ -160,6 +177,46 @@ program
   });
 
 program
+  .command('channels')
+  .description('Filter indexed channels locally by language, subs, AdSense hint, faceless, and AI signals')
+  .option('--query <q>', 'Optional keyword or @handle filter')
+  .option('--lang <code>', 'ISO language filter (e.g. en, vi, es, pt)')
+  .option('--min-subs <n>', 'Minimum subscribers')
+  .option('--max-subs <n>', 'Maximum subscribers')
+  .option('--adsense', 'Only channels with adsenseDetected=true')
+  .option('--faceless', 'Only channels with heuristic isFaceless=true')
+  .option('--ai', 'Only channels with heuristic madeWithAi=true')
+  .option('--limit <n>', 'Max results', '25')
+  .option('--json', 'Output JSON')
+  .action((opts) => {
+    const { db, repo } = createRepo();
+    try {
+      const hits = repo.queryChannels({
+        query: opts.query,
+        language: opts.lang,
+        subscribersFrom: opts.minSubs !== undefined ? parseIntOpt(opts.minSubs, '--min-subs', 0, 1_000_000_000) : undefined,
+        subscribersTo: opts.maxSubs !== undefined ? parseIntOpt(opts.maxSubs, '--max-subs', 0, 1_000_000_000) : undefined,
+        monetizationAdsense: opts.adsense ? true : undefined,
+        faceless: opts.faceless ? true : undefined,
+        madeWithAi: opts.ai ? true : undefined,
+        size: parseIntOpt(opts.limit, '--limit', 1, 100),
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(hits, null, 2));
+        return;
+      }
+      console.log(`Found ${hits.length} indexed channel(s):`);
+      for (const c of hits) {
+        console.log(
+          `  [${c.primaryLanguage ?? '??'}] ${c.handle ?? c.title} | subs=${fmtNum(c.subscribers)} | med=${fmtNum(c.medianViews)} | vts=${c.viewsToSubsRatio ?? 'n/a'} | ads=${c.adsenseDetected ?? '?'} | faceless=${c.isFaceless ?? '?'} | ai=${c.madeWithAi ?? '?'}`,
+        );
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+program
   .command('crawl <query>')
   .description('Crawl a YouTube niche into the local SQLite database')
   .option('--channels <n>', 'Max channels to crawl', '15')
@@ -171,8 +228,8 @@ program
     const { db, repo } = createRepo();
     try {
       const res = await crawlNiche(repo, query, {
-        maxChannels: Number(opts.channels),
-        videosPerChannel: Number(opts.videos),
+        maxChannels: parseIntOpt(opts.channels, '--channels', 1, 60),
+        videosPerChannel: parseIntOpt(opts.videos, '--videos', 10, 120),
         window: opts.window,
         language: opts.lang,
         forceRefresh: Boolean(opts.refresh),
@@ -196,7 +253,7 @@ program
   .action(async (query, opts) => {
     const { db, repo } = createRepo();
     try {
-      const crawlN = Number(opts.crawl);
+      const crawlN = parseIntOpt(opts.crawl, '--crawl', 0, 60);
       if (crawlN > 0) {
         await crawlNiche(repo, query, { maxChannels: crawlN, videosPerChannel: 30, window: opts.window, language: opts.lang });
       }
@@ -204,8 +261,8 @@ program
         query,
         language: opts.lang,
         publishedAtFrom: opts.window,
-        averageViewsRatioFrom: Number(opts.minRatio),
-        subscribersTo: opts.maxSubs ? Number(opts.maxSubs) : undefined,
+        averageViewsRatioFrom: parseNumOpt(opts.minRatio, '--min-ratio', 0, 1000),
+        subscribersTo: opts.maxSubs ? parseIntOpt(opts.maxSubs, '--max-subs', 0, 1_000_000_000) : undefined,
         titlePattern: opts.pattern,
         size: 25,
       });
@@ -575,9 +632,9 @@ program
       const res = await crawlSeedSnowball(repo, {
         seeds: Array.isArray(seeds) ? seeds : [],
         filePath: opts.file,
-        videosPerChannel: Number(opts.videos),
-        snowballDepth: Number(opts.depth),
-        maxSnowball: Number(opts.maxSnowball),
+        videosPerChannel: parseIntOpt(opts.videos, '--videos', 10, 120),
+        snowballDepth: parseIntOpt(opts.depth, '--depth', 0, 1),
+        maxSnowball: parseIntOpt(opts.maxSnowball, '--max-snowball', 0, 80),
         language: opts.lang,
         forceRefresh: Boolean(opts.refresh),
       });

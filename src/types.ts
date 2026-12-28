@@ -56,6 +56,7 @@ export interface ChannelRecord {
   adsenseDetected: boolean | null;
   monetizationChangedAt: string | null;
   isTerminated: boolean;
+  isStub?: boolean;
   isFaceless?: boolean | null;
   madeWithAi?: boolean | null;
   detections: ChannelDetections;
@@ -145,6 +146,13 @@ export interface CommentItem {
   replyCount: number;
 }
 
+export interface CommentsFetchResult {
+  videoId: string;
+  comments: CommentItem[];
+  disabled: boolean;
+  error?: string;
+}
+
 export interface ChannelQueryFilters {
   query?: string;
   language?: string;
@@ -169,6 +177,7 @@ export interface ChannelQueryFilters {
   sortOrder?: 'asc' | 'desc';
   size?: number;
   from?: number;
+  allowRelaxedFallback?: boolean;
 }
 
 export interface OutlierQueryFilters {
@@ -191,6 +200,7 @@ export interface OutlierQueryFilters {
   sortOrder?: 'asc' | 'desc';
   size?: number;
   from?: number;
+  allowRelaxedFallback?: boolean;
 }
 
 export interface SponsorQueryFilters {

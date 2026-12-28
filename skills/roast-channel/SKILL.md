@@ -98,7 +98,7 @@ The best videos usually rest on an asset only this creator has: a job, a life st
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above, or the results fill with low-effort videos.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), and skip low-effort outlier noise when comparing peers.
 - Do not assume the channel is the user's. Write about "the channel" unless the user says it is theirs.
 - Do not call fewer views a problem by itself. A healthy channel is a valid result.
 - Do not read a ratio of 1.0 as typical. Big hits pull the channel's mean up, so a median video sits below 1.0.

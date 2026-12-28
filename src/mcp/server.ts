@@ -26,6 +26,11 @@ import { mineCommentsBatch } from '../analytics/comments.js';
 import { computeVideoVelocity } from '../analytics/velocity.js';
 import { clusterVideosByTopic } from '../analytics/clustering.js';
 import { compareChannels } from '../analytics/benchmark.js';
+import { getPackageVersion } from '../version.js';
+
+const stringOrFirst = z.union([z.string(), z.array(z.string()).min(1)]).transform((v) =>
+  Array.isArray(v) ? v[0] : v,
+);
 
 function jsonContent(payload: unknown) {
   return {
@@ -47,7 +52,7 @@ export async function startMcpServer(): Promise<void> {
 
   const server = new McpServer({
     name: 'yt-research-local',
-    version: '0.3.0',
+    version: getPackageVersion(),
   });
 
   server.tool(
@@ -199,11 +204,12 @@ export async function startMcpServer(): Promise<void> {
 
   server.tool(
     'search_channels',
-    'Search indexed channels with rich filters (subs, median views, views/subs ratio, revenue band, adsense, terminated, language). Auto-crawls when query yields <5 local matches.',
+    'Search indexed channels with rich filters (subs, median views, views/subs ratio, revenue band, adsense, terminated, language, relatedChannelId). Auto-crawls when query yields <5 local matches.',
     {
-      query: z.string().optional(),
-      language: z.string().optional().describe('Filter by detected ISO language code (e.g. en, vi)'),
-      publishedAtFrom: z.string().optional().describe('month|trimester|semester|year or ISO date'),
+      query: stringOrFirst.optional(),
+      language: stringOrFirst.optional().describe('Filter by detected ISO language code (e.g. en, vi, es, pt)'),
+      relatedChannelId: stringOrFirst.optional().describe('Optional seed channel ID or @handle to restrict results to similar channels'),
+      publishedAtFrom: z.string().optional().describe('month|trimester|semester|year or ISO date (filters channels with a video published since then)'),
       joinedDateFrom: z.string().optional().describe('month|trimester|semester|year or ISO date'),
       subscribersFrom: z.number().optional(),
       subscribersTo: z.number().optional(),
@@ -226,8 +232,27 @@ export async function startMcpServer(): Promise<void> {
       from: z.number().int().min(0).optional(),
       fresh: z.boolean().optional().describe('Force live crawl before querying'),
     },
-    async ({ fresh, ...filters }) => {
+    async ({ fresh, relatedChannelId, ...filters }) => {
       try {
+        if (relatedChannelId && relatedChannelId.trim()) {
+          const rel = await findRelatedChannels(repo, relatedChannelId.trim(), {
+            maxCandidates: Math.min(Math.max(filters.size ?? 20, 5), 30),
+            subscribersFrom: filters.subscribersFrom,
+            subscribersTo: filters.subscribersTo,
+          });
+          const relIds = new Set(rel.related.map((r) => r.channel.channelId));
+          const hits = repo
+            .queryChannels({ ...filters, size: 100 })
+            .filter((ch) => relIds.has(ch.channelId))
+            .slice(0, filters.size ?? 20);
+          return jsonContent({
+            seedChannelId: rel.seed.channelId,
+            relatedCandidatesCount: relIds.size,
+            count: hits.length,
+            disclaimer: 'RPM, revenue, and AdSense fields are local heuristic estimates/hints.',
+            hits,
+          });
+        }
         if (filters.query && !filters.query.trim().startsWith('@')) {
           const pre = repo.queryChannels(filters);
           if (fresh || pre.length < 5) {
@@ -235,6 +260,7 @@ export async function startMcpServer(): Promise<void> {
               maxChannels: 12,
               videosPerChannel: 30,
               window: filters.publishedAtFrom ?? 'year',
+              language: filters.language,
               excludeNiche: filters.excludeNiche,
             });
           }
@@ -286,8 +312,8 @@ export async function startMcpServer(): Promise<void> {
     'search_outliers',
     'Search videos ranked by outlier ratio (views / channel average) with wildcard titlePattern, subscriber ceiling, language, and duration filters. Auto-crawls if local matches <5.',
     {
-      query: z.string().optional(),
-      language: z.string().optional().describe('Filter by audio or channel primary language (e.g. en, vi)'),
+      query: stringOrFirst.optional(),
+      language: stringOrFirst.optional().describe('Filter by audio or channel primary language (e.g. en, vi, es, pt)'),
       publishedAtFrom: z.string().optional().describe('month|trimester|semester|year or ISO date'),
       averageViewsRatioFrom: z.number().optional(),
       averageViewsRatioTo: z.number().optional(),
@@ -331,10 +357,10 @@ export async function startMcpServer(): Promise<void> {
     'search_related_outliers',
     'Find outliers from channels similar to a seed channel, videos matching a seed videoId, or videos matching a title/keyword query.',
     {
-      relatedChannelId: z.string().optional().describe('Seed channel ID or @handle'),
+      relatedChannelId: stringOrFirst.optional().describe('Seed channel ID or @handle'),
       videoId: z.string().optional().describe('Seed YouTube video ID or URL'),
       title: z.string().optional().describe('Topic or title query to match'),
-      language: z.string().optional(),
+      language: stringOrFirst.optional(),
       publishedAtFrom: z.string().optional(),
       averageViewsRatioFrom: z.number().optional(),
       subscribersFrom: z.number().optional(),
@@ -697,4 +723,27 @@ export async function startMcpServer(): Promise<void> {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
+
+  let closed = false;
+  const closeSafely = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      database.close();
+    } catch {
+      // Ignore close errors during shutdown
+    }
+  };
+
+  server.server.onclose = closeSafely;
+  process.once('SIGINT', () => {
+    closeSafely();
+    process.exit(0);
+  });
+  process.once('SIGTERM', () => {
+    closeSafely();
+    process.exit(0);
+  });
+  process.stdin.once('end', closeSafely);
+  process.stdin.once('close', closeSafely);
 }

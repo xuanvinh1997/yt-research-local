@@ -28,7 +28,7 @@ Watch niches on a schedule and report only what changed since the last run. The 
 `watchlist/config.json` (the saved search can hold other settings, such as a language):
 
 ```json
-{ "niches": [ { "name": "budget travel", "search": { "query": ["budget travel tips"], "language": ["en"],
+{ "niches": [ { "name": "budget travel", "search": { "query": "budget travel tips", "language": "en",
   "publishedAtFrom": "month", "sortBy": "foundAt", "sortOrder": "desc", "size": 20 } } ] }
 ```
 

@@ -5,6 +5,7 @@ import type {
   TranscriptEvent,
 } from '../types.js';
 import { emptyDetections } from '../types.js';
+import { normalizeText } from './text.js';
 
 const NOISE_DOMAINS = new Set([
   'youtube.com', 'youtu.be', 'm.youtube.com', 'studio.youtube.com', 'music.youtube.com',
@@ -21,10 +22,18 @@ const NOISE_DOMAINS = new Set([
   'ko-fi.com', 'venmo.com', 'cash.app',
 ]);
 
+// Commonly linked SaaS/reference tools that should NOT be auto-tagged as paid sponsors without explicit promo wording
+const REFERENCE_TOOL_DOMAINS = new Set([
+  'notion.so', 'notion.site', 'figma.com', 'canva.com', 'linear.app', 'vercel.com',
+  'netlify.com', 'supabase.com', 'gitlab.com', 'stackoverflow.com', 'huggingface.co',
+  'colab.research.google.com', 'npmjs.com', 'pypi.org', 'docs.python.org', 'developer.mozilla.org',
+  'slack.com', 'zoom.us', 'loom.com', 'miro.com', 'obsidian.md', 'trello.com',
+]);
+
 const COMMUNITY_DOMAINS = ['skool.com', 'discord.gg', 'discord.com', 'circle.so', 'patreon.com', 'mighty.co'];
 const NEWSLETTER_DOMAINS = ['beehiiv.com', 'substack.com', 'kit.com', 'convertkit.com', 'mailchimp.com', 'mailerlite.com', 'flodesk.com', 'buttondown.email'];
 const COURSE_PRODUCT_DOMAINS = ['gumroad.com', 'stan.store', 'whop.com', 'teachable.com', 'kajabi.com', 'thinkific.com', 'podia.com', 'udemy.com', 'coursera.org', 'shopify.com', 'myshopify.com', 'lemonsqueezy.com', 'spring.com', 'fourthwall.com', 'teespring.com', 'etsy.com'];
-const AFFILIATE_DOMAINS = ['amzn.to', 'amazon.com', 'amazon.co.uk', 'amazon.ca', 'amazon.de', 'imp.i', 'partnerstack', 'shareasale.com', 'rstyle.me', 'geni.us', 'howl.me', 'shopmy.us', 'mavely.app.link', 'cj.com', 'tkqlhce.com', 'anrdoezrs.net', 'jdoqocy.com', 'awin1.com', 'bhphotovideo.com'];
+const AFFILIATE_DOMAINS = ['amzn.to', 'amazon.com', 'amazon.co.uk', 'amazon.ca', 'amazon.de', 'amazon.es', 'amazon.com.mx', 'amazon.com.br', 'partnerstack.com', 'shareasale.com', 'rstyle.me', 'geni.us', 'howl.me', 'shopmy.us', 'mavely.app.link', 'cj.com', 'tkqlhce.com', 'anrdoezrs.net', 'jdoqocy.com', 'awin1.com', 'bhphotovideo.com', 'mercadolibre.com', 'mercadolivre.com.br', 'shopee.vn', 'shope.ee'];
 const SERVICE_DOMAINS = ['calendly.com', 'cal.com', 'typeform.com', 'tally.so', 'airtable.com', 'acuityscheduling.com'];
 
 const URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]()]+/gi;
@@ -50,8 +59,16 @@ function isNoiseDomain(domain: string): boolean {
   return false;
 }
 
-function matchesDomainList(domain: string, list: string[]): boolean {
-  return list.some((item) => domain === item || domain.endsWith(`.${item}`) || domain.includes(item));
+// Strict exact or subdomain suffix match (never `.includes()`, preventing `cal.com` matching `medical.com` or `kit.com` matching `toolkit.com`)
+function matchesDomainList(domain: string, list: string[] | Set<string>): boolean {
+  for (const item of list) {
+    if (domain === item || domain.endsWith(`.${item}`)) return true;
+  }
+  return false;
+}
+
+function isImpactRedirect(domain: string): boolean {
+  return /^imp\.i\d+\.net$/i.test(domain) || domain.endsWith('.pxf.io') || domain.endsWith('.sjv.io');
 }
 
 function domainToBrandName(domain: string): string {
@@ -63,18 +80,18 @@ function domainToBrandName(domain: string): string {
 }
 
 function classifyUrl(urlStr: string, domain: string, contextLine: string): SponsorType | null {
-  const ctx = contextLine.toLowerCase();
+  const ctx = normalizeText(contextLine).toLowerCase();
   const urlLower = urlStr.toLowerCase();
 
   if (matchesDomainList(domain, COMMUNITY_DOMAINS)) return 'community';
   if (matchesDomainList(domain, NEWSLETTER_DOMAINS)) return 'newsletter';
   if (matchesDomainList(domain, COURSE_PRODUCT_DOMAINS)) {
-    if (ctx.includes('course') || ctx.includes('masterclass') || ctx.includes('bootcamp') || ctx.includes('cohort')) {
+    if (/\b(course|masterclass|bootcamp|cohort|curso|khóa học|khoa hoc)\b/.test(ctx)) {
       return 'course';
     }
     return 'product';
   }
-  if (matchesDomainList(domain, AFFILIATE_DOMAINS)) return 'affiliate';
+  if (matchesDomainList(domain, AFFILIATE_DOMAINS) || isImpactRedirect(domain)) return 'affiliate';
   if (matchesDomainList(domain, SERVICE_DOMAINS)) return 'services';
 
   // Query string affiliate indicators
@@ -82,24 +99,33 @@ function classifyUrl(urlStr: string, domain: string, contextLine: string): Spons
     return 'affiliate';
   }
 
-  // Contextual classification
-  if (/\b(newsletter|weekly email|free digest|email list|free guide|free download|free pdf|cheat sheet)\b/.test(ctx)) {
+  // Contextual classification (explicitly guard reference SaaS tools unless direct sponsor language appears)
+  const isRefTool = matchesDomainList(domain, REFERENCE_TOOL_DOMAINS);
+
+  if (/\b(newsletter|weekly email|free digest|email list|free guide|free download|free pdf|cheat sheet|boletín|bản tin)\b/.test(ctx)) {
     return 'newsletter';
   }
-  if (/\b(book a call|consulting|coaching|work with (me|us)|my agency|our agency|hire us|discovery call)\b/.test(ctx)) {
+  if (/\b(book a call|consulting|coaching|work with (me|us)|my agency|our agency|hire us|discovery call|agendar|consultoría|consultoria)\b/.test(ctx)) {
     return 'services';
   }
-  if (/\b(my course|our course|academy|bootcamp|masterclass|cohort|curriculum)\b/.test(ctx)) {
+  if (/\b(my course|our course|academy|bootcamp|masterclass|cohort|curriculum|mi curso|meu curso)\b/.test(ctx)) {
     return 'course';
   }
   if (/\b(my book|my template|my store|merch|shop my|our software|our tool|my product|templates?)\b/.test(ctx)) {
     return 'product';
   }
-  if (/\b(affiliate|commission|my gear|equipment i use|tools i use)\b/.test(ctx)) {
+  if (/\b(affiliate|commission|my gear|equipment i use|tools i use|afiliado)\b/.test(ctx)) {
     return 'affiliate';
   }
+
+  const strongSponsorCtx = /\b(sponsored by|brought to you by|thanks to|promo code|use code|discount code|código de descuento|cupom|mã giảm giá)\b/.test(ctx);
+  if (isRefTool) {
+    return strongSponsorCtx ? 'sponsored' : null;
+  }
+
   if (
-    /\b(sponsor|sponsored|brought to you|thanks to|promo code|use code|discount|% off|free trial|sign up at|try |get started|utm_source=youtube|partner)\b/.test(ctx)
+    strongSponsorCtx ||
+    /\b(sponsor|sponsored|brought to you|% off|free trial|sign up at|try |get started|utm_source=youtube|patrocinado|tài trợ)\b/.test(ctx)
   ) {
     return 'sponsored';
   }
@@ -117,6 +143,7 @@ function normalizeSlug(input: string): string {
   return input.toLowerCase().replace(/^@/, '').replace(/[^a-z0-9]/g, '');
 }
 
+// Exact domain or exact slug equality (no bidirectional substring collision)
 function isOwnDomain(domain: string, ownDomainSet: Set<string>, ownSlugs: Set<string>): boolean {
   for (const own of ownDomainSet) {
     if (domain === own || domain.endsWith(`.${own}`)) return true;
@@ -124,12 +151,8 @@ function isOwnDomain(domain: string, ownDomainSet: Set<string>, ownSlugs: Set<st
   const parts = domain.split('.');
   const core = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
   const coreSlug = normalizeSlug(core);
-  if (coreSlug.length >= 5) {
-    for (const slug of ownSlugs) {
-      if (slug.length >= 5 && (coreSlug === slug || slug.includes(coreSlug) || coreSlug.includes(slug))) {
-        return true;
-      }
-    }
+  if (coreSlug.length >= 5 && ownSlugs.has(coreSlug)) {
+    return true;
   }
   return false;
 }
@@ -193,15 +216,36 @@ export function extractSponsorsFromText(
   return detections;
 }
 
+const BRAND_CAPTURE = `([\\p{L}\\p{N}][\\p{L}\\p{N}&'-]*(?:\\.[A-Za-z0-9]+)*(?:\\s+[\\p{L}\\p{N}][\\p{L}\\p{N}&'-]*(?:\\.[A-Za-z0-9]+)*){0,2})`;
+
+// Supports English (including lowercase ASR), Spanish, Portuguese, Vietnamese, French, German
 const SPOKEN_SPONSOR_PATTERNS = [
-  /(?:[Tt]his video is )?(?:[Ss]ponsored by|[Bb]rought to you by)\s+([A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*(?:\s+[A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*){0,2})/,
-  /[Tt]hanks? (?:again )?to\s+([A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*(?:\s+[A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*){0,2})\s+for sponsoring/,
-  /[Bb]ig thank you to\s+([A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*(?:\s+[A-Z][A-Za-z0-9&'-]*(?:\.[A-Za-z0-9]+)*){0,2})\s+for sponsoring/,
+  new RegExp(`(?:this video is )?(?:sponsored by|brought to you by)\\s+${BRAND_CAPTURE}`, 'iu'),
+  new RegExp(`thanks? (?:again )?to\\s+${BRAND_CAPTURE}\\s+for sponsoring`, 'iu'),
+  new RegExp(`big thank you to\\s+${BRAND_CAPTURE}\\s+for sponsoring`, 'iu'),
+  new RegExp(`(?:este v[ií]deo (?:est[áa]|es|é) )?(?:patrocinado por|gracias a|ofrecido por)\\s+${BRAND_CAPTURE}`, 'iu'),
+  new RegExp(`video n[àa]y (?:được |duoc )?t[àa]i tr[ợo] b[ởo]i\\s+${BRAND_CAPTURE}`, 'iu'),
+  new RegExp(`(?:cette vid[ée]o est )?(?:sponsoris[ée]e? par)\\s+${BRAND_CAPTURE}`, 'iu'),
+  new RegExp(`(?:dieses video wird )?(?:gesponsert von|unterst[üu]tzt von)\\s+${BRAND_CAPTURE}`, 'iu'),
 ];
 
+const NEGATION_BEFORE_RE = /\b(not|never|no|isn't|isnt|wasn't|wasnt|aren't|não|nao|nunca|không|khong|pas|nicht)\s+(?:this video is\s+|este v[ií]deo\s+|é\s+|es\s+|được\s+|duoc\s+)?$/iu;
+
 const INVALID_SPOKEN_NAMES = new Set([
-  'The', 'This', 'That', 'Our', 'My', 'You', 'Your', 'A', 'An', 'Today', 'Video', 'Channel',
+  'the', 'this', 'that', 'our', 'my', 'you', 'your', 'a', 'an', 'today', 'video',
+  'channel', 'me', 'us', 'him', 'her', 'them', 'it', 'anyone', 'nobody', 'someone',
+  'el', 'la', 'los', 'las', 'un', 'una', 'este', 'esta', 'meu', 'minha', 'seu',
+  'um', 'uma', 'o', 'de', 'một', 'này', 'le', 'les', 'des', 'ein', 'eine', 'der', 'die', 'das',
 ]);
+
+function normalizeSpokenBrand(raw: string): string {
+  // Trim trailing filler words that ASR often attaches
+  const cleaned = raw
+    .replace(/[.,;:!?]+$/, '')
+    .replace(/\s+(?:for|to|and|today|use|go|click|check|link|para|por|que|cho|của|pour|für)$/i, '')
+    .trim();
+  return cleaned;
+}
 
 export function extractSpokenSponsorsFromTranscript(
   events: TranscriptEvent[],
@@ -212,21 +256,29 @@ export function extractSpokenSponsorsFromTranscript(
   const seen = new Set<string>();
 
   for (let i = 0; i < events.length; i++) {
-    // Combine sliding 2-event window so brand names split across captions still match
-    const firstPart = events[i].text.replace(/\s+/g, ' ').trim();
-    const secondPart = (events[i + 1]?.text ?? '').replace(/\s+/g, ' ').trim();
+    const firstPart = normalizeText(events[i].text).replace(/\s+/g, ' ').trim();
+    const secondPart = normalizeText(events[i + 1]?.text ?? '').replace(/\s+/g, ' ').trim();
     const windowText = `${firstPart} ${secondPart}`.trim();
+
     for (const pattern of SPOKEN_SPONSOR_PATTERNS) {
       const match = windowText.match(pattern);
       if (!match) continue;
-      const rawBrand = match[1].replace(/[.,;:!?]+$/, '').trim();
-      if (!rawBrand || rawBrand.length < 2 || INVALID_SPOKEN_NAMES.has(rawBrand)) continue;
-
-      const domainKey = `spoken:${rawBrand.toLowerCase().replace(/[^a-z0-9]+/g, '')}`;
-      if (seen.has(domainKey)) continue;
-      seen.add(domainKey);
 
       const matchIndex = match.index ?? 0;
+      const before = windowText.slice(Math.max(0, matchIndex - 24), matchIndex);
+      if (NEGATION_BEFORE_RE.test(before)) continue;
+
+      const rawBrand = normalizeSpokenBrand(match[1]);
+      if (!rawBrand || rawBrand.length < 2) continue;
+      const firstWord = rawBrand.split(/\s+/)[0].toLowerCase();
+      if (INVALID_SPOKEN_NAMES.has(rawBrand.toLowerCase()) || INVALID_SPOKEN_NAMES.has(firstWord)) {
+        continue;
+      }
+
+      const domainKey = `spoken:${rawBrand.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')}`;
+      if (!domainKey || domainKey === 'spoken:' || seen.has(domainKey)) continue;
+      seen.add(domainKey);
+
       const sourceEvent = matchIndex >= firstPart.length && events[i + 1] ? events[i + 1] : events[i];
       const timestampSec = Math.floor(sourceEvent.startMs / 1000);
       detections.push({

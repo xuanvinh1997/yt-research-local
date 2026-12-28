@@ -16,6 +16,7 @@ export interface VelocityItem {
   ageDays: number;
   vph: number;
   velocityRatio: number;
+  ageAdjustedScore: number;
   averageViewsRatio: number | null;
   medianViewsRatio: number | null;
   category: VelocityCategory;
@@ -31,7 +32,7 @@ export interface VideoVelocityReport {
 
 export function computeVideoVelocity(
   videos: OutlierHit[],
-  nowMs: number = Date.now(),
+  referenceMs?: number,
 ): VideoVelocityReport {
   const preliminary: Array<{
     hit: OutlierHit;
@@ -40,10 +41,14 @@ export function computeVideoVelocity(
   }> = [];
 
   for (const hit of videos) {
-    if (!hit.views || hit.views <= 0 || !hit.publishedAt) continue;
+    if (!hit.views || hit.views < 1000 || !hit.publishedAt) continue;
     const pubMs = Date.parse(hit.publishedAt);
     if (!Number.isFinite(pubMs)) continue;
-    const ageHours = Math.max(1, (nowMs - pubMs) / 3_600_000);
+
+    // Anchor ageHours to snapshot's own lastFetchedAt when available to avoid decaying cached views
+    const fetchedMs = hit.lastFetchedAt ? Date.parse(hit.lastFetchedAt) : NaN;
+    const anchorMs = referenceMs ?? (Number.isFinite(fetchedMs) ? fetchedMs : Date.now());
+    const ageHours = Math.max(1, (anchorMs - pubMs) / 3_600_000);
     const vph = Number((hit.views / ageHours).toFixed(1));
     preliminary.push({ hit, ageHours, vph });
   }
@@ -68,8 +73,11 @@ export function computeVideoVelocity(
     const avgRatio = hit.averageViewsRatio ?? 0;
     const medRatio = hit.medianViewsRatio ?? 0;
 
+    // Smooth age-adjusted momentum score: VPH normalized by log10(ageHours + 2)
+    const ageAdjustedScore = Number((vph * Math.log10(Math.min(ageHours, 2160) + 10) / 3).toFixed(1));
+
     let category: VelocityCategory = 'steady';
-    if (ageHours <= 336 && (avgRatio >= 1.3 || medRatio >= 1.5 || velocityRatio >= 2.0)) {
+    if (ageHours <= 360 && (avgRatio >= 1.3 || medRatio >= 1.5)) {
       category = 'rising_breakout';
     } else if (ageHours >= 2160 && (avgRatio >= 1.5 || medRatio >= 2.0)) {
       category = 'evergreen_winner';
@@ -88,6 +96,7 @@ export function computeVideoVelocity(
       ageDays: Number((ageHours / 24).toFixed(1)),
       vph,
       velocityRatio,
+      ageAdjustedScore,
       averageViewsRatio: hit.averageViewsRatio,
       medianViewsRatio: hit.medianViewsRatio,
       category,
@@ -97,7 +106,7 @@ export function computeVideoVelocity(
 
   const risingBreakouts = items
     .filter((i) => i.category === 'rising_breakout')
-    .sort((a, b) => b.vph - a.vph);
+    .sort((a, b) => b.ageAdjustedScore - a.ageAdjustedScore);
 
   const evergreenWinners = items
     .filter((i) => i.category === 'evergreen_winner')

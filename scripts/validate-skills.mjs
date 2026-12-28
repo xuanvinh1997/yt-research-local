@@ -8,17 +8,17 @@
 // Checks:
 //   - SKILL.md exists and has YAML frontmatter with name + description
 //   - name: 1-64 chars, [a-z0-9-], no leading/trailing/double hyphen, == folder
-//   - description: 1-1024 chars, mentions TubeLab (routing convention, warning)
+//   - description: 1-1024 chars, mentions yt-research-local MCP (routing convention, warning)
 //   - unquoted top-level values strict YAML would reject (": ", " #", leading indicator)
 //   - metadata (if present) is a flat string map
 //   - SKILL.md body < 500 lines
 //   - relative links and backticked scripts/ paths resolve to real files
 //   - no hard-coded ISO dates (use recency tokens: month|trimester|semester|year)
 //   - description under 500 chars (warning): it is loaded for every skill in every chat
-//   - no skill has PROMPT.md / assets/ / references/ (SKILL.md is self-contained; the API reference lives
-//     at https://tubelab.net/docs/skill.md)
-//   - workflow skills (everything except tubelab-mcp) have an "## Output Format" section with the
+//   - no skill has PROMPT.md / assets/ / references/ (SKILL.md is self-contained)
+//   - workflow skills (everything except yt-research-local) have an "## Output Format" section with the
 //     artifact layout inline
+//   - no stale TubeLab filter or field names that yt-research-local MCP does not accept
 //   - workflow skills (warnings): at most 650 words of instruction (frontmatter and prose, fenced blocks not
 //     counted), description under 40 words
 
@@ -146,6 +146,11 @@ function validateSkill(name) {
   // hard-coded dates
   for (const m of body.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)) {
     errors.push(`${file}: hard-coded date "${m[0]}" (use recency tokens: month, trimester, semester, year)`);
+  }
+  // stale TubeLab schema filters/fields that yt-research-local does not support
+  const staleSchemaRe = /\b(classificationQuality|detectionsMonetization|subscribersCountFrom|subscribersCountTo|channelVideoCountTo|lastVideosCountChangePercentageFrom)\b|detections\.madeWithAI|monetization\.adsense/g;
+  for (const m of body.matchAll(staleSchemaRe)) {
+    errors.push(`${file}: stale TubeLab field/filter "${m[0]}" (align with yt-research-local MCP schema)`);
   }
   // workflow skills are self-contained: output layout inline, no generated or side files
   for (const extra of ['PROMPT.md', 'assets', 'references']) {

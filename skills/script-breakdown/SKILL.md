@@ -56,7 +56,7 @@ Hook 0:00 → Promise {m:ss} → ... → Call to action {m:ss}
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above, or the results fill with low-effort videos.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), or older outlier spikes skew what works right now.
 - Do not pick videos by raw views. A high ratio shows the structure worked for that channel, not just that the channel is big.
 - Do not paraphrase the hook. The exact words are the finding.
 - Do not name a beat by its topic. Name what it does to keep the viewer watching.

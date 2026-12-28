@@ -28,18 +28,18 @@ The product is new channel ideas, not a list of channels that already exist. Sta
 Breakout channels, which are new channels doing better than their size:
 
 ```json
-{ "publishedAtFrom": "semester", "joinedDateFrom": "year", "classificationQuality": "neutral",
+{ "publishedAtFrom": "semester", "joinedDateFrom": "year",
   "avgViewsToSubscribersRatioFrom": 1, "averageViewsFrom": 10000, "subscribersFrom": 100,
-  "language": ["en", "de", "fr"], "sortBy": "foundAt", "size": 20, "from": 0,
+  "language": "en", "sortBy": "foundAt", "size": 20, "from": 0,
   "excludeNiche": ["music", "song", "lofi", "movies", "breastfeeding", "lingerie", "transparent", "transparency", "clean", "haul"] }
 ```
 
 Cash cows, which are channels that already earn:
 
 ```json
-{ "publishedAtFrom": "year", "classificationQuality": "neutral",
+{ "publishedAtFrom": "year",
   "monetizationAdsense": true, "revenueMonthlyEstimationFrom": 800, "subscribersFrom": 1000,
-  "language": ["en", "de", "fr"], "sortBy": "foundAt", "size": 20, "from": 0,
+  "language": "en", "sortBy": "foundAt", "size": 20, "from": 0,
   "excludeNiche": ["music", "song", "lofi", "movies", "breastfeeding", "lingerie", "transparent", "transparency", "clean", "haul", "kids", "news", "politic", "india", "pakistan", "arabic", "manufacturing", "nature", "islamic"] }
 ```
 
@@ -82,7 +82,7 @@ Scores are judgment calls: High, Medium or Low.
 
 ## Common Pitfalls
 
-- Do not drop `classificationQuality: "neutral"` from a preset, or the results fill with low-effort videos.
+- Do not drop `excludeNiche` or `publishedAtFrom` from a preset, or the results fill with off-topic or stale channels.
 - Do not trust ratios from channels with almost no subscribers, or huge views with almost no likes, which are usually paid. Do not trust the language tag either: it can call a Hindi or Urdu video English, so check the title and thumbnail.
 - Do not trust a parent channel's numbers alone. Many breakout parents are AI-made or tiny, with a few hundred subscribers. The hit says whether local link/sponsor detection found AI. Borrow the format and say what the parent is.
 - Do not move a format to a new audience on words alone. The audience must already watch the topic.

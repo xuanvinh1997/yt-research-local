@@ -29,9 +29,9 @@ A niche is a market plus a format. The market is what the audience cares about, 
 Cash cows, which are channels that already earn:
 
 ```json
-{ "publishedAtFrom": "year", "classificationQuality": "neutral",
+{ "publishedAtFrom": "year",
   "monetizationAdsense": true, "revenueMonthlyEstimationFrom": 800, "subscribersFrom": 1000,
-  "language": ["en", "de", "fr"], "sortBy": "foundAt", "size": 20, "from": 0,
+  "language": "en", "sortBy": "foundAt", "size": 20, "from": 0,
   "excludeNiche": ["music", "song", "lofi", "movies", "breastfeeding", "lingerie", "transparent", "transparency", "clean", "haul", "kids", "news", "politic", "india", "pakistan", "arabic", "manufacturing", "nature", "islamic"] }
 ```
 
@@ -80,7 +80,7 @@ Cash cows, which are channels that already earn:
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above, or the results fill with low-effort videos.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), and skip low-effort outlier noise when bending formats.
 - Do not build on a hit the source never repeated. One lucky video proves a topic, not a format.
 - Do not copy the source's titles, artwork, characters or name. Keep only the structure, or the channel reads as a copy.
 - Do not bend into a market where the promise breaks. Ranking the worst deaths fits football legends, not kitchen gadgets.

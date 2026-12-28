@@ -1,6 +1,7 @@
 import type { CommentItem } from '../types.js';
 import type { ResearchRepository } from '../db/repository.js';
 import { fetchChannelWithVideos, fetchVideoComments } from '../youtube/fetchers.js';
+import { MULTILINGUAL_STOPWORDS, normalizeText, tokenizeUnicode } from './text.js';
 
 export type CommentCategory = 'question' | 'objection' | 'request';
 
@@ -33,23 +34,21 @@ export interface BatchCommentsReport {
   topPhrases: NgramPhrase[];
 }
 
-const NGRAM_STOP = new Set([
-  'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by',
-  'from', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do',
-  'does', 'did', 'will', 'would', 'could', 'should', 'can', 'may', 'might', 'this', 'that',
-  'these', 'those', 'it', 'its', 'you', 'your', 'we', 'our', 'they', 'their', 'my', 'me',
-  'i', 'he', 'she', 'him', 'her', 'so', 'very', 'just', 'only', 'also', 'than', 'then',
-  'now', 'here', 'there', 'about', 'into', 'over', 'after', 'before', 'out', 'up', 'down',
-  'not', 'no', 'yes', 'all', 'any', 'more', 'most', 'like', 'know', 'really', 'video',
+const EXTRA_COMMENT_STOP = new Set([
   'great', 'good', 'thanks', 'thank', 'love', 'awesome', 'amazing', 'bro', 'man', 'guys',
   'don', 'didn', 'doesn', 'isn', 'aren', 'wasn', 'won', 've', 'll', 're', 'im', 'its',
-  'và', 'của', 'cho', 'với', 'là', 'các', 'những', 'một', 'này', 'để', 'trong', 'không',
-  'có', 'được', 'từ', 'khi', 'rất', 'quá', 'hay', 'cảm', 'ơn', 'anh', 'em', 'bạn', 'mình',
 ]);
 
+function isStopWord(w: string): boolean {
+  return MULTILINGUAL_STOPWORDS.has(w) || EXTRA_COMMENT_STOP.has(w);
+}
+
+const CJK_HANGUL_RE = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/;
+
 function isSpam(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (lower.length < 12) return true;
+  const lower = normalizeText(text).toLowerCase();
+  const minLen = CJK_HANGUL_RE.test(lower) ? 5 : 12;
+  if (lower.length < minLen) return true;
   if (/whatsapp|telegram|crypto\s+mentor|dm\s+me\s+on|earn\s+\$\d+.*daily|click\s+my\s+profile/.test(lower)) {
     return true;
   }
@@ -59,28 +58,37 @@ function isSpam(text: string): boolean {
 }
 
 function classifyComment(text: string): CommentCategory | null {
-  const lower = text.toLowerCase().trim();
-  const padded = ` ${lower} `;
+  const normalized = normalizeText(text);
+  const lower = normalized.toLowerCase().trim();
+  const strippedStart = lower.replace(/^[¿¡("'[\s]+/, '');
 
   if (
-    /\b(please make|can you make|can you do|could you make|would love a video|part 2|tutorial on|video about|next video|do a video on|make a video)\b|\s(làm video về|hướng dẫn thêm|ra phần|làm thêm về)(?=[\s?!.,]|$)/.test(
-      padded,
+    /\b(please make|can you make|can you do|could you make|would love a video|part 2|tutorial on|video about|next video|do a video on|make a video)\b/.test(
+      lower,
+    ) ||
+    /(làm video về|hướng dẫn thêm|ra phần|làm thêm về|haz un video|puedes hacer|faz um vídeo|pode fazer|fais une vidéo|mach ein video)/i.test(
+      lower,
     )
   ) {
     return 'request';
   }
   if (
-    /\b(problem|issue|doesn'?t work|doesnt work|too expensive|scam|hard to|confusing|hate|disagree|wrong|frustrating|struggling|stuck|broke|failed|overrated|wish it)\b|\s(nhưng|quá khó|lỗi|chưa được|tốn tiền|không hiệu quả|vấn đề)(?=[\s?!.,]|$)/.test(
-      padded,
+    /\b(problem|issue|doesn't work|doesnt work|too expensive|scam|hard to|confusing|hate|disagree|wrong|frustrating|struggling|stuck|broke|failed|overrated|wish it)\b/.test(
+      lower,
+    ) ||
+    /(nhưng|quá khó|lỗi|chưa được|tốn tiền|không hiệu quả|vấn đề|no funciona|muy caro|demasiado caro|não funciona|muito caro|difficile|funktioniert nicht|zu teuer)/i.test(
+      lower,
     )
   ) {
     return 'objection';
   }
+  // Anchor `^` on strippedStart (NOT padded string!) so EN questions without `?` still match
   if (
-    /\?/.test(text) ||
-    /^(how|why|what|can |does |is |where|which|should |could |would )|\s(làm sao|tại sao|cách nào|cho hỏi)(?=[\s?!.,]|$)/.test(
-      padded,
-    )
+    /[?？؟]/.test(normalized) ||
+    /^(how|why|what|can |does |is |where|which|should |could |would |cómo|como |por qué|por que|qué |que |o que |comment |pourquoi |wie |warum )/.test(
+      strippedStart,
+    ) ||
+    /(làm sao|tại sao|cách nào|cho hỏi)/i.test(lower)
   ) {
     return 'question';
   }
@@ -91,19 +99,15 @@ function extractNgramsFromComments(items: Array<{ text: string; likes: number }>
   const map = new Map<string, { count: number; totalLikes: number }>();
 
   for (const item of items) {
-    const words = item.text
-      .toLowerCase()
-      .replace(/https?:\/\/\S+/g, ' ')
-      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
+    const cleaned = item.text.replace(/https?:\/\/\S+/g, ' ');
+    const words = tokenizeUnicode(cleaned, { minLength: 2, removeStopwords: false, keepNumbers: true });
 
     const seenInComment = new Set<string>();
     for (let n = 2; n <= 3; n++) {
       for (let i = 0; i <= words.length - n; i++) {
         const slice = words.slice(i, i + n);
-        if (slice.every((w) => NGRAM_STOP.has(w))) continue;
-        if (NGRAM_STOP.has(slice[0]) || NGRAM_STOP.has(slice[slice.length - 1])) continue;
+        if (slice.every(isStopWord)) continue;
+        if (isStopWord(slice[0]) || isStopWord(slice[slice.length - 1])) continue;
         const phrase = slice.join(' ');
         if (seenInComment.has(phrase)) continue;
         seenInComment.add(phrase);
@@ -148,7 +152,7 @@ export function classifyCommentsAndExtractNgrams(
         creatorRepliesRemoved++;
         continue;
       }
-      const normalizedText = c.text.replace(/\s+/g, ' ').trim();
+      const normalizedText = normalizeText(c.text).replace(/\s+/g, ' ').trim();
       if (isSpam(normalizedText)) continue;
 
       const key = `${c.author}::${normalizedText.toLowerCase()}`;
@@ -234,11 +238,10 @@ export async function mineCommentsBatch(
   let videosFailedOrDisabled = 0;
   const entries: Array<{ videoId: string; videoTitle: string; comments: CommentItem[] }> = [];
 
-  // Fetch sequentially for polite Innertube pacing
   for (const t of targets) {
     try {
       const res = await fetchVideoComments(t.videoId, perVideo);
-      if (res.disabled || res.comments.length === 0) {
+      if (res.disabled || res.error || res.comments.length === 0) {
         videosFailedOrDisabled++;
         continue;
       }

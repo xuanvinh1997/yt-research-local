@@ -76,7 +76,7 @@ Paid per sale, not per video. The easiest first deal for a small channel.
 
 ## Common Pitfalls
 
-- Do not set a recency filter on the brand lists: on channels it keeps only those that started since then. Keep `classificationQuality` at `"neutral"` or above.
+- Skip recency filters on brand lists: on channels they keep only recent starters. Vet low-effort channels manually.
 - Do not read a count as market share, or a missing brand as absent. Counts are minimums from the channels checked so far.
 - Do not lead with brands seen only on much bigger channels. Say what size they pay, and start with brands already paying channels this size.
 - Do not call an affiliate program a sponsor. It pays per sale, so label it.

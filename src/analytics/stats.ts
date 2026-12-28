@@ -1,3 +1,4 @@
+import { franc } from 'franc-min';
 import type {
   ChannelRecord,
   NicheAnalyzerScores,
@@ -5,6 +6,7 @@ import type {
   RecencyToken,
   VideoRecord,
 } from '../types.js';
+import { foldDiacritics, normalizeText, tokenizeUnicode } from './text.js';
 
 export function mean(values: number[]): number {
   if (values.length === 0) return 0;
@@ -122,87 +124,140 @@ export function computeVideoOutlierStats(videos: VideoRecord[]): VideoOutlierRes
   };
 }
 
-function countPhraseHits(paddedLower: string, phrases: string[]): number {
+const ISO3_TO_ISO1: Record<string, string> = {
+  eng: 'en', vie: 'vi', spa: 'es', por: 'pt', fra: 'fr', deu: 'de', ita: 'it',
+  nld: 'nl', pol: 'pl', tur: 'tr', rus: 'ru', ukr: 'uk', bul: 'bg', ron: 'ro',
+  ces: 'cs', slk: 'sk', hun: 'hu', swe: 'sv', nob: 'no', nno: 'no', nor: 'no',
+  dan: 'da', fin: 'fi', ell: 'el', heb: 'he', ara: 'ar', fas: 'fa', urd: 'ur',
+  hin: 'hi', ben: 'bn', tam: 'ta', mar: 'mr', tha: 'th', ind: 'id', zsm: 'ms',
+  tgl: 'tl', jpn: 'ja', kor: 'ko', cmn: 'zh', zho: 'zh', cat: 'ca', sqi: 'sq',
+  hrv: 'hr', srp: 'sr', slv: 'sl', lit: 'lt', lav: 'lv', est: 'et',
+};
+
+const IGNORED_ISO3 = new Set(['und', 'zxx', 'mul', 'mis']);
+
+// Vietnamese-EXCLUSIVE characters (deliberately EXCLUDES ă/Ă shared with Romanian, ç shared with FR/TR/CA/SQ, á/é/í/ó/ú/à/â/ê/ô/ã/õ shared with ES/PT/FR)
+const VI_EXCLUSIVE_RE = /[đơưĐƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủũứừửữựỳỵỷỹẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦŨỨỪỬỮỰỲỴỶỸ]/;
+
+function countBoundaryPhraseHits(paddedLower: string, phrases: string[]): number {
   let score = 0;
-  for (const phrase of phrases) {
+  for (const raw of phrases) {
+    const phrase = raw.trim();
+    if (!phrase) continue;
     const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(?<=[\\s¿¡([{"'.,:;!?-])${escaped}(?=[\\s?!.,:;)\\]}"'-])`, 'g');
+    const re = new RegExp(`(?<=^|[\\s¿¡([{"'.,:;!?-])${escaped}(?=$|[\\s?!.,:;)\\]}"'-])`, 'gi');
     const matches = paddedLower.match(re);
     if (matches) score += matches.length;
   }
   return score;
 }
 
-export function detectPrimaryLanguage(
-  titles: string[],
-  audioLanguages: Array<string | null> = [],
-  country?: string | null,
-): string | null {
-  const counts = new Map<string, number>();
-  for (const raw of audioLanguages) {
-    if (!raw) continue;
-    const code = raw.trim().toLowerCase().split(/[-_]/)[0];
-    if (!code) continue;
-    counts.set(code, (counts.get(code) ?? 0) + 1);
+function detectScriptLanguage(text: string): string | null {
+  if (/[\u3040-\u30ff]/.test(text)) return 'ja';
+  if (/[\uac00-\ud7af]/.test(text)) return 'ko';
+  if (/[\u0e00-\u0e7f]/.test(text)) return 'th';
+  if (/[\u0590-\u05ff]/.test(text)) return 'he';
+  if (/[\u0370-\u03ff]/.test(text)) return 'el';
+  if (/[\u0980-\u09ff]/.test(text)) return 'bn';
+  if (/[\u0b80-\u0bff]/.test(text)) return 'ta';
+  if (/[\u0900-\u097f]/.test(text)) return 'hi';
+  if (/[\u0400-\u04ff]/.test(text)) {
+    if (/[іїєґІЇЄҐ]/.test(text)) return 'uk';
+    return 'ru';
   }
-  if (counts.size > 0) {
-    return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  if (/[\u0600-\u06ff]/.test(text)) {
+    if (/[پچژگک]/.test(text)) return 'fa';
+    if (/[ٹڈڑںے]/.test(text)) return 'ur';
+    return 'ar';
   }
+  if (/[\u4e00-\u9fff]/.test(text)) return 'zh';
+  return null;
+}
 
-  const sample = titles.join(' ').trim();
-  if (!sample) return null;
+function detectTitleLanguageVote(title: string, country?: string | null): string | null {
+  const normalized = normalizeText(title).trim();
+  if (!normalized) return null;
 
-  if (/[\u3040-\u30ff]/.test(sample)) return 'ja';
-  if (/[\uac00-\ud7af]/.test(sample)) return 'ko';
-  if (/[\u0900-\u097f]/.test(sample)) return 'hi';
-  if (/[\u0400-\u04ff]/.test(sample)) return 'ru';
-  if (/[\u0600-\u06ff]/.test(sample)) return 'ar';
-  if (/[\u4e00-\u9fff]/.test(sample)) return 'zh';
+  const scriptLang = detectScriptLanguage(normalized);
+  if (scriptLang) return scriptLang;
 
-  // Vietnamese EXCLUSIVE characters only (excludes á, é, í, ó, ú, à, â, ê, ô, ã, õ shared with ES/PT/FR)
-  if (/[ăđơưĂĐƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủũứừửữựỳỵỷỹẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦŨỨỪỬỮỰỲỴỶỸ]/.test(sample)) {
+  // Require >=2 VI-exclusive chars on longer titles, or >=1 on short titles with VI words (avoids EN "Phở Guide")
+  const viChars = (normalized.match(new RegExp(VI_EXCLUSIVE_RE.source, 'g')) ?? []).length;
+  const wordCount = normalized.split(/\s+/).filter(Boolean).length;
+  const lower = normalized.toLowerCase();
+  const hasViLexeme = countBoundaryPhraseHits(lower, [
+    'cách', 'là gì', 'tại sao', 'kiếm tiền', 'hướng dẫn', 'người mới', 'những', 'không', 'được', 'trong', 'cho', 'của', 'với', 'mình',
+  ]) > 0;
+  if (viChars >= 2 || (viChars >= 1 && (hasViLexeme || wordCount <= 2))) {
     return 'vi';
   }
 
-  const padded = ` ${sample.toLowerCase()} `;
-  const esDistinct = (sample.match(/[ñÑ¿¡]/g) ?? []).length;
-  const ptDistinct = (sample.match(/[ãõçÃÕÇ]/g) ?? []).length;
+  // Distinct ES/PT/RO/FR cues
+  const esDistinct = (normalized.match(/[ñÑ¿¡]/g) ?? []).length;
+  const roDistinct = (normalized.match(/[șțȘȚ]/g) ?? []).length;
+  const trDistinct = (normalized.match(/[ğışİĞŞ]/g) ?? []).length;
+  const frCue = countBoundaryPhraseHits(lower, ['comment', 'pourquoi', 'avec', 'dans', 'est-ce', 'les', 'des', 'une', 'sur', 'vous', 'nous', 'cette', 'faire']);
+  const ptCue =
+    (normalized.match(/[ãõÃÕ]/g) ?? []).length * 2 +
+    countBoundaryPhraseHits(lower, [
+      'você', 'não', 'história', 'entenda', 'dinheiro', 'negócios', 'iniciantes',
+      'ganhar dinheiro', 'ganhar', 'bolsa', 'ações', 'imóveis', 'como fazer',
+      'por que', 'vídeo', 'saiba', 'isso', 'mais', 'seu', 'sua', 'uma', 'como funciona a',
+    ]);
+  const esCue =
+    esDistinct * 2 +
+    countBoundaryPhraseHits(lower, [
+      'cómo', 'para qué', 'está', 'también', 'pero', 'guía', 'práctica', 'funciona',
+      'dinero', 'negocio', 'negocios', 'historia', 'explicado', 'electricidad', 'sin',
+      'por qué', 'principiantes', 'ganar dinero', 'qué es', 'la', 'las', 'los', 'del', 'una', 'el', 'por',
+    ]);
+  const deCue =
+    (normalized.match(/[äöüßÄÖÜ]/g) ?? []).length * 2 +
+    countBoundaryPhraseHits(lower, ['wie man', 'warum', 'und', 'die', 'der', 'das', 'für', 'nicht', 'einfach', 'mit']);
+  const tlCue = countBoundaryPhraseHits(lower, ['paano', 'kaya ba', 'ang mga', 'sa mga', 'bakit', 'paano mag', 'tagalog']);
 
-  const scores: Record<string, number> = {
-    tl: countPhraseHits(padded, ['tagalog', 'paano', 'kaya ba', 'ang mga', 'sa mga', 'bakit', 'paano mag']),
-    es:
-      esDistinct * 2 +
-      countPhraseHits(padded, [
-        'cómo', 'para qué', 'está', 'también', 'pero', 'guía', 'práctica', 'funciona',
-        'dinero', 'negocio', 'negocios', 'historia', 'explicado', 'electricidad', 'sin',
-        'por qué', 'principiantes', 'ganar dinero', 'que es', 'qué es', 'la ', 'las ', 'los ', 'del ', 'una ',
-      ]),
-    pt:
-      ptDistinct * 2 +
-      countPhraseHits(padded, [
-        'você', 'não', 'história', 'entenda', 'dinheiro', 'negócios', 'iniciantes',
-        'ganhar dinheiro', 'melhor', 'como fazer', 'por que', 'vídeo', 'saiba', 'isso',
-        'como', 'mais', 'sobre', 'seu', 'sua', 'uma', 'para',
-      ]),
-    fr: countPhraseHits(padded, ['comment', 'pourquoi', 'avec', 'dans', 'est-ce', 'pour les', 'les', 'des']),
-    de: countPhraseHits(padded, ['wie man', 'warum', 'und die', 'für', 'nicht', 'einfach', 'mit']),
-  };
+  if (roDistinct >= 1) return 'ro';
+  if (trDistinct >= 1) return 'tr';
 
-  // Avoid generic shared words ("como", "para", "uma") triggering pt alone without pt cues
-  const hasStrongPt =
-    ptDistinct > 0 ||
-    countPhraseHits(padded, ['você', 'não', 'história', 'entenda', 'dinheiro', 'negócios', 'iniciantes', 'ganhar dinheiro', 'melhor', 'como fazer', 'vídeo', 'saiba', 'isso']) > 0;
-  if (!hasStrongPt) {
-    scores.pt = 0;
+  // Run franc-min when the title has enough length for reliable trigram detection
+  if (normalized.length >= 18) {
+    const iso3 = franc(normalized, { minLength: 10 });
+    if (iso3 && !IGNORED_ISO3.has(iso3)) {
+      const mapped = ISO3_TO_ISO1[iso3];
+      if (mapped) {
+        // Resolve ES/PT ambiguity on short romance titles using strong lexeme cues
+        if ((mapped === 'es' || mapped === 'pt') && ptCue > esCue + 1) return 'pt';
+        if ((mapped === 'es' || mapped === 'pt') && esCue > ptCue + 1) return 'es';
+        // Guard against franc-min misclassifying short English/Vietnamese titles with single loanword
+        if (mapped === 'vi' && viChars === 0 && !hasViLexeme) {
+          // fall through to cue voting
+        } else {
+          return mapped;
+        }
+      }
+    }
   }
 
-  // Avoid generic Spanish words triggering es on English titles
+  // Short-title heuristic fallback
+  const hasStrongPt =
+    (normalized.match(/[ãõÃÕ]/g) ?? []).length > 0 ||
+    countBoundaryPhraseHits(lower, ['você', 'não', 'história', 'entenda', 'dinheiro', 'negócios', 'iniciantes', 'ganhar', 'ações', 'imóveis', 'como fazer', 'vídeo', 'saiba', 'isso', 'bolsa']) > 0;
   const hasStrongEs =
     esDistinct > 0 ||
-    countPhraseHits(padded, ['cómo', 'para qué', 'está', 'también', 'guía', 'práctica', 'funciona', 'dinero', 'negocio', 'negocios', 'historia', 'explicado', 'electricidad', 'por qué', 'principiantes', 'ganar dinero', 'qué es', 'cómo hacer']) > 0;
-  if (!hasStrongEs) {
-    scores.es = 0;
-  }
+    countBoundaryPhraseHits(lower, ['cómo', 'para qué', 'está', 'también', 'guía', 'práctica', 'funciona', 'dinero', 'negocio', 'negocios', 'historia', 'explicado', 'electricidad', 'por qué', 'principiantes', 'ganar', 'qué es']) > 0;
+  const hasStrongFr = frCue >= 2 || (normalized.includes('ç') && /\b(façade|leçon|français|garçon|reçu|déçu)\b/i.test(normalized));
+
+  const scores: Record<string, number> = {
+    tl: tlCue,
+    es: hasStrongEs ? esCue : 0,
+    pt: hasStrongPt ? ptCue : 0,
+    fr: hasStrongFr ? frCue + (normalized.includes('ç') ? 2 : 0) : 0,
+    de: deCue >= 2 ? deCue : 0,
+  };
+
+  // Explicit Romance cue: "como funciona a " is strongly Portuguese vs "cómo funciona la " Spanish
+  if (/\bcomo funciona a\b/i.test(lower) && esDistinct === 0) scores.pt += 3;
+  if (/\bc[oó]mo funciona la\b/i.test(lower)) scores.es += 3;
 
   const ranked = Object.entries(scores)
     .filter(([, sc]) => sc >= 1)
@@ -221,8 +276,46 @@ export function detectPrimaryLanguage(
     return ranked[0][0];
   }
 
-  if (/[a-zA-Z]/.test(sample)) return 'en';
+  if (/[a-zA-Z]/.test(normalized)) return 'en';
   return null;
+}
+
+export function detectPrimaryLanguage(
+  titles: string[],
+  audioLanguages: Array<string | null> = [],
+  country?: string | null,
+): string | null {
+  const audioCounts = new Map<string, number>();
+  for (const raw of audioLanguages) {
+    if (!raw) continue;
+    const code = raw.trim().toLowerCase().split(/[-_]/)[0];
+    if (!code || code === 'zxx' || code === 'und') continue;
+    audioCounts.set(code, (audioCounts.get(code) ?? 0) + 1);
+  }
+  if (audioCounts.size > 0) {
+    return [...audioCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  }
+
+  const votes = new Map<string, number>();
+  for (const title of titles.slice(0, 30)) {
+    const lang = detectTitleLanguageVote(title, country);
+    if (!lang) continue;
+    votes.set(lang, (votes.get(lang) ?? 0) + 1);
+  }
+
+  if (votes.size === 0) return null;
+
+  const ranked = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length >= 2 && ranked[0][1] === ranked[1][1]) {
+    const c = (country ?? '').trim().toLowerCase();
+    const tied = new Set([ranked[0][0], ranked[1][0]]);
+    if (['brazil', 'brasil', 'br', 'portugal', 'pt'].includes(c) && tied.has('pt')) return 'pt';
+    if (['spain', 'españa', 'es', 'mexico', 'méxico', 'mx', 'argentina', 'colombia', 'chile', 'peru'].includes(c) && tied.has('es')) return 'es';
+    if (['vietnam', 'việt nam', 'vn'].includes(c) && tied.has('vi')) return 'vi';
+    if (['france', 'fr'].includes(c) && tied.has('fr')) return 'fr';
+    if (['germany', 'de', 'austria', 'at'].includes(c) && tied.has('de')) return 'de';
+  }
+  return ranked[0][0];
 }
 
 export interface ContentFormatSignals {
@@ -234,19 +327,26 @@ export function detectContentFormatSignals(
   channel: Pick<ChannelRecord, 'title' | 'description'>,
   videos: Pick<VideoRecord, 'title'>[],
 ): ContentFormatSignals {
-  const text = `${channel.title} ${channel.description ?? ''} ${videos.slice(0, 25).map((v) => v.title).join(' ')}`.toLowerCase();
+  const text = normalizeText(
+    `${channel.title} ${channel.description ?? ''} ${videos.slice(0, 25).map((v) => v.title).join(' ')}`,
+  ).toLowerCase();
 
-  const madeWithAi =
-    /\b(elevenlabs|midjourney|runway|heygen|synthesia|invideo ai|suno|udio|ai voice|ai generated|ai-generated|hecho con ia|creado con ia|voz ia|feito com ia|gerado por ia|generado con ia)\b/.test(
-      text,
-    )
-      ? true
-      : null;
+  // Evidence-safe AI production markers (avoids false positives like fashion "runway", "ElevenLabs Review", "AI News")
+  const aiStrongRe =
+    /(?:made with|created with|generated by|generated with|built with|powered by|using)\s+(?:elevenlabs|midjourney|runway\s*ml|runwayml|heygen|synthesia|invideo\s+ai|suno|udio|kling|sora|veo)\b|\b(?:ai[\s-]voice(?:over)?|ai[\s-]generated|ai[\s-]narrated|hecho con ia|creado con ia|generado con ia|voz\s+(?:de\s+)?ia|feito com ia|gerado por ia|voz\s+artificial)\b/i;
 
-  const facelessHits = (
+  // Exclude obvious tool reviews/tutorials from triggering madeWithAi
+  const isReviewLike = /\b(review|vs\.?|tutorial|pricing|alternatives?)\b/i.test(channel.title);
+  const madeWithAi = !isReviewLike && aiStrongRe.test(text) ? true : null;
+
+  // Evidence-safe faceless markers (excludes generic words like "história", "entenda", "como funciona" alone)
+  const facelessStrongHits = (
     text.match(
-      /\b(explained|documentary|animation|whiteboard|stick figure|narrated|faceless|top 10|explicado|explicada|documental|animado|animación|animação|resumen|curiosidades|como funciona|cómo funciona|história|entenda|cash cow|3d animation|animated|no face|sin mostrar la cara|sem aparecer)\b/g,
+      /\b(faceless|no face|stick figure|whiteboard animation|3d animation|animated documentary|documental animado|animación|animação|sin mostrar la cara|sem aparecer|narrated documentary|cash cow channel|automated channel)\b/g,
     ) ?? []
+  ).length;
+  const facelessWeakHits = (
+    text.match(/\b(explained|documentary|animation|animated|top 10|explicado|explicada|documental|curiosidades|resumen)\b/g) ?? []
   ).length;
 
   const onCameraHits = (
@@ -255,9 +355,13 @@ export function detectContentFormatSignals(
     ) ?? []
   ).length;
 
+  const facelessScore = facelessStrongHits * 2 + facelessWeakHits;
   let isFaceless: boolean | null = null;
-  if (facelessHits >= 2 && facelessHits > onCameraHits) isFaceless = true;
-  else if (onCameraHits >= 2 && onCameraHits > facelessHits) isFaceless = false;
+  if ((facelessStrongHits >= 1 || facelessWeakHits >= 3) && facelessScore > onCameraHits) {
+    isFaceless = true;
+  } else if (onCameraHits >= 2 && onCameraHits > facelessScore) {
+    isFaceless = false;
+  }
 
   return { isFaceless, madeWithAi };
 }
@@ -353,7 +457,7 @@ export function computeNicheAnalyzerScores(
 }
 
 interface RpmBucket {
-  keywords: string[];
+  terms: string[];
   low: number;
   high: number;
   label: string;
@@ -361,30 +465,31 @@ interface RpmBucket {
 
 const RPM_BUCKETS: RpmBucket[] = [
   {
-    keywords: [
-      'finance', 'investing', 'stock', 'crypto', 'real estate', 'mortgage', 'credit card',
-      'tax', 'accounting', 'bookkeeping', 'saas', 'b2b', 'startup', 'entrepreneur',
-      'marketing', 'agency', 'ecommerce', 'dropshipping', 'business', 'make money', 'side hustle',
+    terms: [
+      'finance', 'investing', 'stock market', 'stocks', 'crypto', 'cryptocurrency',
+      'real estate', 'mortgage', 'credit card', 'taxes', 'tax strategy', 'accounting',
+      'bookkeeping', 'saas', 'b2b', 'startup', 'entrepreneur', 'marketing', 'agency',
+      'ecommerce', 'dropshipping', 'business', 'make money', 'side hustle', 'personal finance',
       // Spanish (es)
-      'finanzas', 'invertir', 'inversión', 'inversiones', 'bolsa', 'cripto', 'bienes raíces',
-      'hipoteca', 'impuestos', 'contabilidad', 'negocio', 'negocios', 'emprendimiento',
-      'emprender', 'ganar dinero', 'ingresos pasivos', 'tarjeta de crédito', 'ahorro',
+      'finanzas', 'invertir', 'inversión', 'inversiones', 'bolsa de valores', 'cripto',
+      'bienes raíces', 'hipoteca', 'impuestos', 'contabilidad', 'negocio', 'negocios',
+      'emprendimiento', 'emprender', 'ganar dinero', 'ingresos pasivos', 'tarjeta de crédito', 'ahorro',
       // Portuguese (pt)
-      'finanças', 'investir', 'ações', 'imóveis', 'renda extra', 'ganhar dinheiro',
-      'empreendedorismo', 'negócios', 'dinheiro', 'educação financeira',
+      'finanças', 'investir', 'bolsa de valores', 'mercado de ações', 'imóveis',
+      'renda extra', 'ganhar dinheiro', 'empreendedorismo', 'negócios', 'dinheiro', 'educação financeira',
     ],
     low: 8,
     high: 22,
     label: 'finance/business',
   },
   {
-    keywords: [
-      'ai ', 'artificial intelligence', 'automation', 'coding', 'programming', 'developer',
+    terms: [
+      'artificial intelligence', 'ai', 'automation', 'coding', 'programming', 'developer',
       'software', 'python', 'javascript', 'typescript', 'cloud', 'cybersecurity', 'data science',
       'tech', 'productivity', 'notion', 'excel', 'n8n', 'claude', 'chatgpt',
       // Spanish (es)
       'inteligencia artificial', 'automatización', 'programación', 'tecnología', 'productividad',
-      'ciberseguridad', 'desarrollador', 'herramientas ia', 'ia ',
+      'ciberseguridad', 'desarrollador', 'herramientas ia', 'ia',
       // Portuguese (pt)
       'inteligência artificial', 'automação', 'programação', 'tecnologia', 'produtividade',
     ],
@@ -393,10 +498,10 @@ const RPM_BUCKETS: RpmBucket[] = [
     label: 'tech/ai',
   },
   {
-    keywords: [
+    terms: [
       'health', 'fitness', 'workout', 'nutrition', 'psychology', 'self improvement',
       'therapy', 'medical', 'doctor', 'science', 'education', 'tutorial', 'course',
-      'career', 'interview', 'law', 'legal',
+      'career', 'job interview', 'law', 'legal',
       // Spanish (es) & Portuguese (pt)
       'salud', 'nutrición', 'psicología', 'desarrollo personal', 'hábitos', 'educación',
       'ciencia', 'médico', 'derecho', 'curso', 'saúde', 'psicologia', 'ciência', 'educação',
@@ -406,10 +511,10 @@ const RPM_BUCKETS: RpmBucket[] = [
     label: 'health/education',
   },
   {
-    keywords: [
+    terms: [
       'history', 'documentary', 'mystery', 'explained', 'geopolitics', 'geography',
-      'true crime', 'storytelling', 'automotive', 'car', 'diy', 'woodworking', 'home improvement',
-      'travel', 'cooking', 'recipe',
+      'true crime', 'storytelling', 'automotive', 'car review', 'cars', 'diy', 'woodworking',
+      'home improvement', 'travel', 'cooking', 'recipe',
       // Spanish (es) & Portuguese (pt)
       'historia', 'documental', 'misterio', 'explicado', 'geopolítica', 'geografía',
       'electricidad', 'ingeniería', 'viajes', 'cocina', 'receta', 'curiosidades', 'cómo funciona',
@@ -420,7 +525,7 @@ const RPM_BUCKETS: RpmBucket[] = [
     label: 'documentary/lifestyle',
   },
   {
-    keywords: [
+    terms: [
       'gaming', 'minecraft', 'roblox', 'fortnite', 'valorant', 'meme', 'comedy',
       'prank', 'vlog', 'reaction', 'music', 'anime', 'entertainment', 'sports', 'football',
       // Spanish (es) & Portuguese (pt)
@@ -433,21 +538,36 @@ const RPM_BUCKETS: RpmBucket[] = [
   },
 ];
 
+function compileTermRegex(term: string): RegExp {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'iu');
+}
+
+const COMPILED_RPM_BUCKETS = RPM_BUCKETS.map((bucket) => ({
+  ...bucket,
+  regexes: bucket.terms.map(compileTermRegex),
+}));
+
 const TIER1_COUNTRIES = new Set([
   'united states', 'us', 'usa', 'united kingdom', 'uk', 'gb', 'canada', 'ca',
   'australia', 'au', 'new zealand', 'nz', 'germany', 'de', 'france', 'fr',
   'netherlands', 'nl', 'switzerland', 'ch', 'sweden', 'se', 'norway', 'no', 'denmark', 'dk',
 ]);
 
-const TIER1_5_COUNTRIES = new Set([
+const TIER2_COUNTRIES = new Set([
   'spain', 'españa', 'es', 'italy', 'italia', 'it', 'portugal', 'pt',
-  'japan', 'jp', 'south korea', 'korea', 'kr', 'singapore', 'sg',
+  'japan', 'jp', 'south korea', 'korea', 'kr', 'singapore', 'sg', 'ireland', 'ie', 'belgium', 'be',
 ]);
 
-const TIER2_COUNTRIES = new Set([
+const TIER3_COUNTRIES = new Set([
   'mexico', 'méxico', 'mx', 'brazil', 'brasil', 'br', 'argentina', 'ar',
   'colombia', 'co', 'chile', 'cl', 'peru', 'perú', 'pe', 'poland', 'pl',
-  'vietnam', 'việt nam', 'vn', 'philippines', 'ph',
+  'turkey', 'türkiye', 'tr', 'malaysia', 'my', 'thailand', 'th',
+]);
+
+const TIER4_COUNTRIES = new Set([
+  'vietnam', 'việt nam', 'vn', 'philippines', 'ph', 'indonesia', 'id',
+  'india', 'in', 'pakistan', 'pk', 'bangladesh', 'bd', 'nigeria', 'ng', 'egypt', 'eg',
 ]);
 
 export interface RpmEstimate {
@@ -463,34 +583,38 @@ export function estimateRpmAndRevenue(
   channel: Pick<ChannelRecord, 'title' | 'description' | 'country' | 'medianViews' | 'averageViews'>,
   videos: Pick<VideoRecord, 'title' | 'publishedAt' | 'isShort'>[],
 ): RpmEstimate {
-  const haystack = `${channel.title} ${channel.description ?? ''} ${videos.slice(0, 20).map((v) => v.title).join(' ')}`.toLowerCase();
+  const haystack = normalizeText(
+    `${channel.title} ${channel.description ?? ''} ${videos.slice(0, 20).map((v) => v.title).join(' ')}`,
+  ).toLowerCase();
 
-  let matched: RpmBucket = { keywords: [], low: 2.5, high: 6, label: 'general' };
+  let matched: RpmBucket = { terms: [], low: 2.5, high: 6, label: 'general' };
   let bestScore = 0;
 
-  for (const bucket of RPM_BUCKETS) {
-    let score = 0;
-    for (const kw of bucket.keywords) {
-      if (haystack.includes(kw)) score++;
+  for (const bucket of COMPILED_RPM_BUCKETS) {
+    let hits = 0;
+    for (const re of bucket.regexes) {
+      if (re.test(haystack)) hits++;
     }
-    if (score > bestScore) {
-      bestScore = score;
+    if (hits > bestScore) {
+      bestScore = hits;
       matched = bucket;
     }
   }
 
-  let countryMultiplier = 0.75; // unknown default (moderate blend)
+  let countryMultiplier = 0.55; // unknown default
   if (channel.country) {
     const normalizedCountry = channel.country.trim().toLowerCase();
     if (TIER1_COUNTRIES.has(normalizedCountry)) countryMultiplier = 1.0;
-    else if (TIER1_5_COUNTRIES.has(normalizedCountry)) countryMultiplier = 0.65;
-    else if (TIER2_COUNTRIES.has(normalizedCountry)) countryMultiplier = 0.38;
-    else countryMultiplier = 0.45;
+    else if (TIER2_COUNTRIES.has(normalizedCountry)) countryMultiplier = 0.65;
+    else if (TIER3_COUNTRIES.has(normalizedCountry)) countryMultiplier = 0.42;
+    else if (TIER4_COUNTRIES.has(normalizedCountry)) countryMultiplier = 0.22;
+    else countryMultiplier = 0.42;
   }
 
   const longVideos = videos.filter((v) => !v.isShort);
   const shortRatio = videos.length > 0 ? (videos.length - longVideos.length) / videos.length : 0;
-  const formatMultiplier = shortRatio > 0.7 ? 0.05 : 1.0;
+  // Continuous blend between long-form (1.0) and Shorts (~0.05) RPM
+  const formatMultiplier = 1 - shortRatio * 0.95;
 
   const rpmLow = Number((matched.low * countryMultiplier * formatMultiplier).toFixed(2));
   const rpmHigh = Number((matched.high * countryMultiplier * formatMultiplier).toFixed(2));
@@ -545,35 +669,47 @@ export function resolveRecencyDate(token?: string | null): string | null {
   }
 }
 
-export function wildcardToRegExp(pattern: string): RegExp {
-  const escaped = pattern
-    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`, 'i');
+/**
+ * Linear-time two-pointer glob matcher supporting `*` and `?` (case-insensitive, ReDoS-safe).
+ * Caps pattern length at 160 chars.
+ */
+export function matchesGlob(text: string, pattern: string): boolean {
+  const s = foldDiacritics(text).toLowerCase();
+  const p = foldDiacritics(pattern.slice(0, 160)).toLowerCase();
+  if (!p) return true;
+
+  let si = 0;
+  let pi = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (si < s.length) {
+    if (pi < p.length && (p[pi] === '?' || p[pi] === s[si])) {
+      si++;
+      pi++;
+    } else if (pi < p.length && p[pi] === '*') {
+      starIdx = pi;
+      matchIdx = si;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      si = matchIdx;
+    } else {
+      return false;
+    }
+  }
+
+  while (pi < p.length && p[pi] === '*') {
+    pi++;
+  }
+  return pi === p.length;
 }
 
 export function extractTopTagsFromTitles(titles: string[], limit = 12): string[] {
-  const STOP_WORDS = new Set([
-    'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by',
-    'from', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do',
-    'does', 'did', 'will', 'would', 'could', 'should', 'can', 'may', 'might', 'this', 'that',
-    'these', 'those', 'it', 'its', 'you', 'your', 'we', 'our', 'they', 'their', 'my', 'me',
-    'i', 'he', 'she', 'him', 'her', 'how', 'why', 'what', 'when', 'where', 'who', 'which',
-    'not', 'no', 'yes', 'all', 'any', 'more', 'most', 'very', 'just', 'only', 'also', 'than',
-    'then', 'now', 'here', 'there', 'about', 'into', 'over', 'after', 'before', 'out', 'up',
-    'down', 'get', 'got', 'make', 'made', 'one', 'two', 'three', 'new', 'best', 'top', 'every',
-    'really', 'actually', 'need', 'want', 'use', 'using', 'like', 'know', 'way', 'time', 'day',
-    'days', 'year', 'years', 'video', 'videos', 'youtube', 'channel', 'part', 'full', 'vs',
-  ]);
-
   const counts = new Map<string, number>();
   for (const title of titles) {
-    const words = title
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
-
+    const words = tokenizeUnicode(title, { minLength: 3, removeStopwords: true, keepNumbers: false });
     const seenInTitle = new Set<string>();
     for (const word of words) {
       if (seenInTitle.has(word)) continue;

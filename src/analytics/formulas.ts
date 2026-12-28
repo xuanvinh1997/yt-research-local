@@ -1,25 +1,29 @@
 import type { FormulaStats, OutlierHit } from '../types.js';
-import { mean, wildcardToRegExp } from './stats.js';
+import { matchesGlob, mean } from './stats.js';
+import { normalizeText } from './text.js';
+
+const CURRENCY_LEADING_RE = /(?:R\$|US\$|CA\$|AU\$|[$€£¥₫₹₩₱])\s*\d[\d,.]*(?:\s*(?:k|m|b|mil|million|billion|thousand)\b)?(?:\s*\/\s*(?:hr|hour|day|week|mo|month|yr|year)\b)?/gi;
+const CURRENCY_TRAILING_RE = /\b\d[\d,.]*(?:\s*(?:k|m|b|mil)\b)?\s*(?:€|£|\$|₫|vnd|usd|eur|reais|pesos)\b/gi;
 
 export function extractTitleFormula(title: string): string {
-  let f = title.trim();
+  let f = normalizeText(title).trim();
 
-  // Remove trailing hashtags
-  f = f.replace(/\s+#\w+/g, '');
+  // Remove Unicode-aware hashtags without corrupting `#español` -> `ñol`
+  f = f.replace(/(?:^|\s+)#[\p{L}\p{M}\p{N}_]+/gu, '');
 
-  // Replace currency amounts ($10,000, $10M, $50/hr, €500, £100k)
-  // Trailing word boundary avoids eating the "in" inside "10,000 in 30 Days"
-  f = f.replace(/[$€£¥]\s*\d[\d,.]*(?:\s*(?:k|m|b|million|billion|thousand)\b)?(?:\s*\/\s*(?:hr|hour|day|week|mo|month|yr|year)\b)?/gi, '[Amount]');
+  // Replace currency amounts (leading R$, $, €, £, ¥, ₫, ₹, ₩, ₱ and trailing €, $, VND, etc.)
+  f = f.replace(CURRENCY_LEADING_RE, '[Amount]');
+  f = f.replace(CURRENCY_TRAILING_RE, '[Amount]');
 
-  // Replace percentages
-  f = f.replace(/\b\d+(?:\.\d+)?%/g, '[Percent]');
+  // Replace percentages (supporting comma decimals like 12,5%)
+  f = f.replace(/\b\d+(?:[.,]\d+)?%/g, '[Percent]');
 
   // Replace timeframes ("in 30 days", "7 minutes", "2026")
-  f = f.replace(/\b\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|yrs?|years?)\b/gi, '[Timeframe]');
+  f = f.replace(/\b\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|yrs?|years?|d[ií]as|semanas|meses|a[ñn]os|horas|minutos|dias|anos|ng[àa]y|th[áa]ng|n[ăa]m|ph[úu]t|gi[ờo])\b/gi, '[Timeframe]');
   f = f.replace(/\b(19|20)\d{2}\b/g, '[Year]');
 
   // Replace remaining standalone numbers without eating trailing whitespace
-  f = f.replace(/\b\d[\d,.]*(?:k|m|b)?\b/gi, '[Number]');
+  f = f.replace(/\b\d[\d,.]*(?:k|m|b|mil)?\b/gi, '[Number]');
 
   // Replace quoted strings
   f = f.replace(/"[^"]{2,40}"/g, '"[Quote]"');
@@ -77,33 +81,38 @@ export function formulaToWildcardPattern(framework: string): string {
 
 export function detectClickTriggers(title: string): string[] {
   const triggers: string[] = [];
-  const lower = title.toLowerCase();
+  const normalized = normalizeText(title);
+  const lower = normalized.toLowerCase();
 
-  if (/\b(how|why|what|secret|truth|nobody|hidden|real reason)\b|\?/.test(lower)) {
+  if (/\b(how|why|what|secret|truth|nobody|hidden|real reason)\b|[?？؟]/i.test(lower)) {
     triggers.push('curiosity_gap');
   }
-  if (/\b\d+\b/.test(title)) {
+  if (/\b\d+\b/.test(normalized)) {
     triggers.push('numbers_list');
   }
-  if (/[$€£¥]\s*\d/.test(title)) {
+  if (CURRENCY_LEADING_RE.test(normalized) || CURRENCY_TRAILING_RE.test(normalized)) {
     triggers.push('dollar_amount');
   }
-  if (/\b\d+\s*(sec|min|hr|hour|day|week|month|yr|year)s?\b/i.test(title) || /\b(202\d|overnight|fast|minutes)\b/i.test(lower)) {
+  CURRENCY_LEADING_RE.lastIndex = 0;
+  CURRENCY_TRAILING_RE.lastIndex = 0;
+
+  if (/\b\d+\s*(sec|min|hr|hour|day|week|month|yr|year)s?\b/i.test(normalized) || /\b(202\d|overnight|fast|minutes)\b/i.test(lower)) {
     triggers.push('timeframe');
   }
-  if (/\b(stop|don't|dont|never|worst|mistake|mistakes|fail|failed|dead|dying|broke|ruin|trap|warning|avoid|scam)\b/.test(lower)) {
+  if (/\b(stop|don't|dont|never|worst|mistake|mistakes|fail|failed|dead|dying|broke|ruin|trap|warning|avoid|scam)\b/i.test(lower)) {
     triggers.push('negativity_warning');
   }
-  if (/\b(vs|actually|wrong|lie|lied|myth|overrated|underrated|unpopular|nobody tells|forget)\b/.test(lower)) {
+  if (/\b(vs\.?|actually|wrong|lie|lied|myth|overrated|underrated|unpopular|nobody tells|forget)\b/i.test(lower)) {
     triggers.push('contrarian');
   }
-  if (/\b(i |my |me |we |our )\b/.test(` ${lower} `)) {
+  // Strict Unicode-safe personal pronoun check (avoids triggering on Vietnamese "đi", "chỉ", or French "me" / Spanish "me")
+  if (/(?<![\p{L}\p{M}])(?:I|my|I'm|I've|I'd|we|our)(?![\p{L}\p{M}])/u.test(normalized) && !/[ăđơưĂĐƠƯ¿¡ñÑãõÃÕ]/.test(normalized)) {
     triggers.push('personal_story');
   }
-  if (/\b(from .* to|zero to|beginner to|changed my life|replaced|went from|in \d+ days)\b/.test(lower)) {
+  if (/\b(from .* to|zero to|beginner to|changed my life|replaced|went from|in \d+ days)\b/i.test(lower)) {
     triggers.push('transformation');
   }
-  if (/\b(google|apple|openai|claude|chatgpt|amazon|tesla|elon|buffett|hormozi|mrbeast|netflix|harvard|stanford|billionaire|ceo|expert)\b/.test(lower)) {
+  if (/\b(google|apple|openai|claude|chatgpt|amazon|tesla|elon|buffett|hormozi|mrbeast|netflix|harvard|stanford|billionaire|ceo|expert)\b/i.test(lower)) {
     triggers.push('authority_anchor');
   }
 
@@ -114,8 +123,7 @@ export function matchesWildcardPattern(title: string, pattern: string): boolean 
   if (!pattern || !pattern.includes('*')) {
     return title.toLowerCase().includes(pattern.toLowerCase());
   }
-  const regex = wildcardToRegExp(pattern);
-  return regex.test(title);
+  return matchesGlob(title, pattern);
 }
 
 export function aggregateTitleFormulas(

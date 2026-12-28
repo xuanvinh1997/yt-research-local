@@ -45,35 +45,34 @@ Not for last month's winners (`trend-report`), one channel (`reverse-engineer-ch
 
 ```jsonc
 // One search per line. {niche}: one to three phrasings of one niche. {code}: the user's language.
-// Keep publishedAtFrom and classificationQuality as written. Only the risk searches leave quality out.
+// Keep publishedAtFrom as written for recency.
 // 10 searches as written. Spend the spare five on a second phrasing, a wider date range, or handle lookups
-// ({ "query": ["@handle"] }, nothing else) for big sampled channels found only by video, so the audience page covers them.
+// ({ "query": "@handle" }, nothing else) for big sampled channels found only by video, so the audience page covers them.
 
 // Channels created this year, then emerging channels.
-{ "query": ["{niche}"], "language": ["{code}"], "publishedAtFrom": "trimester", "classificationQuality": "neutral", "joinedDateFrom": "year", "medianViewsFrom": 1000 }
-{ "query": ["{niche}"], "language": ["{code}"], "publishedAtFrom": "trimester", "classificationQuality": "neutral", "subscribersFrom": 3000, "subscribersTo": 300000, "avgViewsToSubscribersRatioFrom": 1 }
+{ "query": "{niche}", "language": "{code}", "publishedAtFrom": "trimester", "joinedDateFrom": "year", "medianViewsFrom": 1000 }
+{ "query": "{niche}", "language": "{code}", "publishedAtFrom": "trimester", "subscribersFrom": 3000, "subscribersTo": 300000, "avgViewsToSubscribersRatioFrom": 1 }
 
-// Outliers: small channels' breakouts, breakouts on channels with 30 videos or fewer, then established channels' breakouts.
-{ "query": ["{niche}"], "language": ["{code}"], "type": "video", "publishedAtFrom": "trimester", "classificationQuality": "neutral", "averageViewsRatioFrom": 2, "subscribersCountFrom": 3000, "subscribersCountTo": 300000, "size": 40 }
-{ "query": ["{niche}"], "language": ["{code}"], "type": "video", "publishedAtFrom": "trimester", "classificationQuality": "neutral", "averageViewsRatioFrom": 2, "channelVideoCountTo": 30, "subscribersCountFrom": 1000, "size": 40 }
-{ "query": ["{niche}"], "language": ["{code}"], "type": "video", "publishedAtFrom": "trimester", "classificationQuality": "neutral", "averageViewsRatioFrom": 1.5, "subscribersCountFrom": 300000, "size": 40 }
+// Outliers: small channels' breakouts, then established channels' breakouts.
+{ "query": "{niche}", "language": "{code}", "publishedAtFrom": "trimester", "averageViewsRatioFrom": 2, "subscribersFrom": 3000, "subscribersTo": 300000, "size": 40 }
+{ "query": "{niche}", "language": "{code}", "publishedAtFrom": "trimester", "averageViewsRatioFrom": 2, "subscribersFrom": 1000, "subscribersTo": 50000, "size": 40 }
+{ "query": "{niche}", "language": "{code}", "publishedAtFrom": "trimester", "averageViewsRatioFrom": 1.5, "subscribersFrom": 300000, "size": 40 }
 
-// Similar channels, one seed per search: the best breakout, or the given channel. Several seeds blur into a generic set,
-// and the hits are mostly small, recently found channels: established ones come from the outlier search above.
-{ "relatedChannelId": ["<channelId>"], "language": ["{code}"], "publishedAtFrom": "trimester", "classificationQuality": "neutral", "subscribersFrom": 3000, "size": 40 }
+// Similar channels, one seed per search: the best breakout, or the given channel.
+{ "relatedChannelId": "<channelId>", "language": "{code}", "publishedAtFrom": "trimester", "subscribersFrom": 3000, "size": 40 }
 
 // Outliers of similar channels, same seed.
-{ "relatedChannelId": ["<channelId>"], "type": "video", "publishedAtFrom": "trimester", "classificationQuality": "neutral", "averageViewsRatioFrom": 2, "size": 40 }
+{ "relatedChannelId": "<channelId>", "publishedAtFrom": "trimester", "averageViewsRatioFrom": 2, "size": 40 }
 
-// Trending title formulas whose use grew 10% or more over the previous period. English only: pass no language.
+// Trending title formulas clustered from recent outliers.
 // Keep only formulas whose example titles fit the niche; the rest are generic.
-{ "query": ["{niche}"], "lastVideosCountChangePercentageFrom": 10 }
+{ "query": "{niche}", "publishedAtFrom": "trimester", "minCount": 2, "size": 15 }
 
-// Risk, seeded with the three strongest emerging channels (live seeds work): similar channels terminated, then that lost ads.
-{ "relatedChannelId": ["<channelId>", "<channelId>", "<channelId>"], "terminated": true, "publishedAtFrom": "year", "size": 40 }
-{ "relatedChannelId": ["<channelId>", "<channelId>", "<channelId>"], "monetizationChanged": true, "monetizationAdsense": false, "publishedAtFrom": "year", "size": 40 }
+// Risk, seeded with the strongest emerging channels: similar channels terminated, then that lost ads.
+{ "relatedChannelId": "<channelId>", "terminated": true, "publishedAtFrom": "year", "size": 40 }
+{ "relatedChannelId": "<channelId>", "monetizationChanged": true, "monetizationAdsense": false, "publishedAtFrom": "year", "size": 40 }
 
-// AI-made channels: count detections.madeWithAI on the channel hits above. A search filtered on it returns AI films, off topic.
+// AI-made channels: count madeWithAi on the channel hits above (heuristic signal). A search filtered on it returns AI films, off topic.
 ```
 
 ## Output Format

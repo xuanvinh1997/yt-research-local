@@ -1,29 +1,11 @@
 import type { OutlierHit } from '../types.js';
 import { mean, median } from './stats.js';
-
-const STOP_WORDS = new Set([
-  'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by',
-  'from', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do',
-  'does', 'did', 'will', 'would', 'could', 'should', 'can', 'may', 'might', 'this', 'that',
-  'these', 'those', 'it', 'its', 'you', 'your', 'we', 'our', 'they', 'their', 'my', 'me',
-  'i', 'he', 'she', 'him', 'her', 'how', 'why', 'what', 'when', 'where', 'who', 'which',
-  'not', 'no', 'yes', 'all', 'any', 'more', 'most', 'very', 'just', 'only', 'also', 'than',
-  'then', 'now', 'here', 'there', 'about', 'into', 'over', 'after', 'before', 'out', 'up',
-  'down', 'get', 'got', 'make', 'made', 'one', 'two', 'three', 'new', 'best', 'top', 'every',
-  'really', 'actually', 'need', 'want', 'use', 'using', 'like', 'know', 'way', 'ways', 'time',
-  'day', 'days', 'year', 'years', 'video', 'videos', 'youtube', 'channel', 'part', 'full',
-  'vs', 'step', 'guide', 'beginner', 'beginners', 'ultimate', 'minutes', 'hours', '2025', '2026', '2027',
-  'và', 'của', 'cho', 'với', 'là', 'các', 'những', 'một', 'này', 'để', 'trong', 'không', 'có',
-  'được', 'từ', 'khi', 'cách', 'làm', 'hướng', 'dẫn', 'người', 'mới', 'bắt', 'đầu',
-]);
+import { tokenizeUnicode } from './text.js';
 
 export function tokenizeForTfIdf(text: string): string[] {
-  const words = text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]+/gu, ' ')
-    .split(/\s+/)
-    .map((w) => w.replace(/^-+|-+$/g, ''))
-    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
+  const words = tokenizeUnicode(text, { minLength: 2, removeStopwords: true, keepNumbers: false }).filter(
+    (w) => !/^(?:202[0-9])$/.test(w),
+  );
 
   const tokens: string[] = [...words];
   for (let i = 0; i < words.length - 1; i++) {

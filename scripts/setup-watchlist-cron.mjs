@@ -20,14 +20,48 @@ const optVal = (name, fallback) => {
   return fallback;
 };
 
-const hour = Number(optVal('--hour', '8'));
-const minute = Number(optVal('--minute', '0'));
-if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) {
+function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapeCron(value) {
+  return String(value).replace(/%/g, '\\%');
+}
+
+function resolveStableNodeBin(override) {
+  if (override) {
+    if (!existsSync(override)) {
+      console.error(`Error: --node-bin path does not exist: ${override}`);
+      process.exit(1);
+    }
+    return override;
+  }
+  for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return process.execPath;
+}
+
+const rawHour = String(optVal('--hour', '8'));
+const rawMinute = String(optVal('--minute', '0'));
+if (!/^\d{1,2}$/.test(rawHour) || !/^\d{1,2}$/.test(rawMinute)) {
+  console.error('Error: --hour and --minute must be integer digits (0-23 and 0-59).');
+  process.exit(1);
+}
+const hour = Number(rawHour);
+const minute = Number(rawMinute);
+if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
   console.error('Error: --hour must be 0-23 and --minute must be 0-59.');
   process.exit(1);
 }
 
-const cronLine = `${minute} ${hour} * * * "${process.execPath}" "${ENTRY}" watchlist run >> "${LOG_PATH}" 2>&1`;
+const nodeBin = resolveStableNodeBin(optVal('--node-bin', null));
+const cronLine = `${minute} ${hour} * * * "${escapeCron(nodeBin)}" "${escapeCron(ENTRY)}" watchlist run >> "${escapeCron(LOG_PATH)}" 2>&1`;
 
 if (flag('--cron')) {
   console.log('# Add this line via `crontab -e` to run watchlist daily:');
@@ -38,6 +72,7 @@ if (flag('--cron')) {
 if (flag('--status')) {
   const exists = existsSync(PLIST_PATH);
   console.log(`Platform:   ${platform()}`);
+  console.log(`Node bin:   ${nodeBin}`);
   console.log(`Plist:      ${PLIST_PATH} (${exists ? 'installed' : 'not installed'})`);
   console.log(`Log file:   ${LOG_PATH}`);
   console.log(`Cron line:  ${cronLine}`);
@@ -91,7 +126,7 @@ const dbEnvXml = process.env.YT_RESEARCH_DB
   <key>EnvironmentVariables</key>
   <dict>
     <key>YT_RESEARCH_DB</key>
-    <string>${process.env.YT_RESEARCH_DB}</string>
+    <string>${escapeXml(process.env.YT_RESEARCH_DB)}</string>
   </dict>`
   : '';
 
@@ -100,11 +135,11 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${LABEL}</string>
+  <string>${escapeXml(LABEL)}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${process.execPath}</string>
-    <string>${ENTRY}</string>
+    <string>${escapeXml(nodeBin)}</string>
+    <string>${escapeXml(ENTRY)}</string>
     <string>watchlist</string>
     <string>run</string>
   </array>${dbEnvXml}
@@ -116,9 +151,9 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
     <integer>${minute}</integer>
   </dict>
   <key>StandardOutPath</key>
-  <string>${LOG_PATH}</string>
+  <string>${escapeXml(LOG_PATH)}</string>
   <key>StandardErrorPath</key>
-  <string>${LOG_PATH}</string>
+  <string>${escapeXml(LOG_PATH)}</string>
   <key>RunAtLoad</key>
   <false/>
 </dict>
@@ -126,6 +161,8 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 `;
 
 writeFileSync(PLIST_PATH, plist, 'utf8');
+execFileSync('plutil', ['-lint', PLIST_PATH], { stdio: 'inherit' });
+
 try {
   execFileSync('launchctl', ['unload', PLIST_PATH], { stdio: 'ignore' });
 } catch {
@@ -134,6 +171,7 @@ try {
 execFileSync('launchctl', ['load', PLIST_PATH], { stdio: 'inherit' });
 
 console.log(`Installed daily watchlist launchd job: ${PLIST_PATH}`);
+console.log(`Node bin: ${nodeBin}`);
 console.log(`Schedule: daily at ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`);
 console.log(`Log file: ${LOG_PATH}`);
 console.log('Add niches first with: node dist/cli/index.js watchlist add "<name>" "<query>" --window month');

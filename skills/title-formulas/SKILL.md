@@ -49,7 +49,7 @@ Titles the user can publish, each built on a proven formula, followed by the for
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above, or the results fill with low-effort videos.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), and skip low-effort outlier noise.
 - Do not write a title over 60 characters, or one that claims what the channel cannot back up.
 - Do not fill a slot with what the creator is proud of. Fill it with what the viewer wants.
 - Do not pass a language to the trending formats search. It rejects one, and its index is English only.

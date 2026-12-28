@@ -24,7 +24,7 @@ YouTube's [channel monetization policies](https://support.google.com/youtube/ans
    - its script could swap names and places with an earlier video's and still work, or repeats its entries. A shared intro or outro does not count.
    - its title has the shape used on over half the videos. Count shapes, not words.
 4. Note what already shows real people behind the channel: a real presenter on camera, and an About text naming who makes the videos.
-5. Run both searches below per channel, seeded with it, without the quality filter. Lost AdSense means `monetization.adsense` is false with a `monetizationChangedAt` date. False alone only means not monetized.
+5. Run both searches below per channel, seeded with it. Lost AdSense means `adsenseDetected` is false with a `monetizationChangedAt` date. False alone only means not monetized (or Right-to-Monetize ads not observed).
 6. Rate every hit but the channel itself from 0 to 100: titles first, then thumbnails for title matches, then scripts if still unsure. A close one, 60 or more, shares the title formula and subject, and the thumbnail style. For terminated channels, use local snapshot metadata; `mqdefault.jpg` may be unavailable after YouTube removes the video.
 7. Score two risks from 0 to 100, where higher is riskier. Take the highest signal, never a sum. Under 30 is low 🟢, 30 to 59 is medium 🟡, and 60 or more is high 🔴.
    - Termination: 15 points per close similar channel terminated, up to 100.
@@ -36,8 +36,8 @@ YouTube's [channel monetization policies](https://support.google.com/youtube/ans
 Terminated, then lost AdSense:
 
 ```json
-{ "relatedChannelId": ["<channelId>"], "terminated": true, "publishedAtFrom": "year", "size": 40 }
-{ "relatedChannelId": ["<channelId>"], "monetizationChanged": true, "monetizationAdsense": false, "publishedAtFrom": "year", "size": 40 }
+{ "relatedChannelId": "<channelId>", "terminated": true, "publishedAtFrom": "year", "size": 40 }
+{ "relatedChannelId": "<channelId>", "monetizationChanged": true, "monetizationAdsense": false, "publishedAtFrom": "year", "size": 40 }
 ```
 
 ## Output Format

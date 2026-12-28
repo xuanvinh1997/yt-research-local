@@ -122,7 +122,7 @@ Revenue estimate, unreliable outside English-speaking audiences:
 
 ## Common Pitfalls
 
-- Do not search videos without `publishedAtFrom` and `classificationQuality` at `"neutral"` or above. Never date-filter the analysis: on channels that keeps only new ones.
+- Do not search videos without `publishedAtFrom` (e.g. `"year"` or `"trimester"`). Use `joinedDateFrom` (not `publishedAtFrom`) when looking for newly created channels.
 - Do not count huge views with almost no likes as demand; they are usually paid.
 - Do not judge a niche by big views or many small channels. It is closed when newcomers are missing or get few views.
 - Do not name a format from fewer than 3 outliers on different channels.

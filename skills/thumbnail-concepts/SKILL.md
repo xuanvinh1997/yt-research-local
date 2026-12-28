@@ -76,7 +76,7 @@ Three thumbnail concepts for one video. A strong thumbnail joins what the viewer
 
 ## Common Pitfalls
 
-- Do not search without `publishedAtFrom` and `classificationQuality` at `"positive"`. Viral thumbnails on low-effort channels teach the wrong lesson. Widen the dates, never the floor.
+- Do not search without `publishedAtFrom` (e.g. `"year"` or `"trimester"`), and skip low-effort spam channels manually. Widen the dates when needed, never the sample quality.
 - Do not write generic pattern notes such as "high contrast" or "show emotion". Name the exact prop, gesture, word or framing you saw, and where.
 - Do not describe a thumbnail you have not viewed, or cite one without showing it.
 - Do not let the thumbnail text repeat the title.

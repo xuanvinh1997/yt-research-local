@@ -14,7 +14,8 @@ import type {
 } from '../types.js';
 import { emptyDetections } from '../types.js';
 import type { LocalDatabase } from './database.js';
-import { resolveRecencyDate, wildcardToRegExp } from '../analytics/stats.js';
+import { matchesGlob, resolveRecencyDate } from '../analytics/stats.js';
+import { escapeLike, MULTILINGUAL_STOPWORDS, normalizeText } from '../analytics/text.js';
 
 type Row = Record<string, unknown>;
 
@@ -28,13 +29,20 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
 }
 
 function toFtsQuery(input: string, mode: 'AND' | 'OR' = 'AND'): string {
-  const tokens = input
-    .trim()
-    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+  const normalized = normalizeText(input);
+  const rawTokens = normalized
+    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, ' ')
     .split(/\s+/)
     .filter((t) => t.length >= 2);
+  const filtered = rawTokens.filter((t) => !MULTILINGUAL_STOPWORDS.has(t.toLowerCase()));
+  const tokens = (filtered.length > 0 ? filtered : rawTokens).slice(0, 20);
   if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t}"*`).join(` ${mode} `);
+  return tokens
+    .map((t) => {
+      const safe = t.replace(/"/g, '');
+      return safe.length < 4 ? `"${safe}"` : `"${safe}"*`;
+    })
+    .join(` ${mode} `);
 }
 
 function boolToInt(val: boolean | null | undefined): number | null {
@@ -81,6 +89,7 @@ function mapChannelRow(row: Row): ChannelRecord {
     adsenseDetected: intToBool(row.adsense_detected),
     monetizationChangedAt: strOrNull(row.monetization_changed_at),
     isTerminated: Number(row.is_terminated ?? 0) === 1,
+    isStub: Number(row.is_stub ?? 0) === 1,
     isFaceless: intToBool(row.is_faceless),
     madeWithAi: intToBool(row.made_with_ai),
     detections: {
@@ -138,129 +147,147 @@ export class ResearchRepository {
   }
 
   public upsertChannel(ch: ChannelRecord): ChannelRecord {
-    const existing = this.db
-      .prepare('SELECT first_seen_at, adsense_detected, monetization_changed_at, detections_json FROM channels WHERE channel_id = ?')
-      .get(ch.channelId) as Row | undefined;
+    return this.database.transaction(() => {
+      const existing = this.db
+        .prepare('SELECT first_seen_at, adsense_detected, monetization_changed_at, is_stub FROM channels WHERE channel_id = ?')
+        .get(ch.channelId) as Row | undefined;
 
-    const firstSeenAt = existing ? String(existing.first_seen_at) : ch.firstSeenAt;
-    let monetizationChangedAt = ch.monetizationChangedAt;
-    if (existing) {
-      const prevAdsense = intToBool(existing.adsense_detected);
-      if (prevAdsense !== null && ch.adsenseDetected !== null && prevAdsense !== ch.adsenseDetected) {
-        monetizationChangedAt = new Date().toISOString();
-      } else if (!monetizationChangedAt) {
-        monetizationChangedAt = strOrNull(existing.monetization_changed_at);
+      const firstSeenAt = existing ? String(existing.first_seen_at) : ch.firstSeenAt;
+      let monetizationChangedAt = ch.monetizationChangedAt;
+      if (existing) {
+        const prevAdsense = intToBool(existing.adsense_detected);
+        if (prevAdsense !== null && ch.adsenseDetected !== null && prevAdsense !== ch.adsenseDetected) {
+          monetizationChangedAt = new Date().toISOString();
+        } else if (!monetizationChangedAt) {
+          monetizationChangedAt = strOrNull(existing.monetization_changed_at);
+        }
       }
-    }
 
-    const stmt = this.db.prepare(`
-      INSERT INTO channels (
-        channel_id, handle, title, description, avatar_url,
-        subscribers, total_views, video_count, joined_date, country, primary_language,
-        links_json, average_views, median_views, recent_median_views, views_to_subs_ratio,
-        variation_coefficient, positive_outliers_count,
-        adsense_detected, monetization_changed_at, is_terminated, is_faceless, made_with_ai,
-        detections_json, estimated_rpm_low, estimated_rpm_high,
-        estimated_monthly_revenue_low, estimated_monthly_revenue_high,
-        tags_json, first_seen_at, last_fetched_at
-      ) VALUES (
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?,
-        ?, ?,
-        ?, ?, ?
-      )
-      ON CONFLICT(channel_id) DO UPDATE SET
-        handle = COALESCE(excluded.handle, channels.handle),
-        title = excluded.title,
-        description = COALESCE(excluded.description, channels.description),
-        avatar_url = COALESCE(excluded.avatar_url, channels.avatar_url),
-        subscribers = COALESCE(excluded.subscribers, channels.subscribers),
-        total_views = COALESCE(excluded.total_views, channels.total_views),
-        video_count = COALESCE(excluded.video_count, channels.video_count),
-        joined_date = COALESCE(excluded.joined_date, channels.joined_date),
-        country = COALESCE(excluded.country, channels.country),
-        primary_language = COALESCE(excluded.primary_language, channels.primary_language),
-        links_json = excluded.links_json,
-        average_views = COALESCE(excluded.average_views, channels.average_views),
-        median_views = COALESCE(excluded.median_views, channels.median_views),
-        recent_median_views = COALESCE(excluded.recent_median_views, channels.recent_median_views),
-        views_to_subs_ratio = COALESCE(excluded.views_to_subs_ratio, channels.views_to_subs_ratio),
-        variation_coefficient = COALESCE(excluded.variation_coefficient, channels.variation_coefficient),
-        positive_outliers_count = excluded.positive_outliers_count,
-        adsense_detected = COALESCE(excluded.adsense_detected, channels.adsense_detected),
-        monetization_changed_at = COALESCE(excluded.monetization_changed_at, channels.monetization_changed_at),
-        is_terminated = excluded.is_terminated,
-        is_faceless = COALESCE(excluded.is_faceless, channels.is_faceless),
-        made_with_ai = COALESCE(excluded.made_with_ai, channels.made_with_ai),
-        detections_json = excluded.detections_json,
-        estimated_rpm_low = COALESCE(excluded.estimated_rpm_low, channels.estimated_rpm_low),
-        estimated_rpm_high = COALESCE(excluded.estimated_rpm_high, channels.estimated_rpm_high),
-        estimated_monthly_revenue_low = COALESCE(excluded.estimated_monthly_revenue_low, channels.estimated_monthly_revenue_low),
-        estimated_monthly_revenue_high = COALESCE(excluded.estimated_monthly_revenue_high, channels.estimated_monthly_revenue_high),
-        tags_json = excluded.tags_json,
-        last_fetched_at = excluded.last_fetched_at
-    `);
+      const incomingStub = ch.isStub ? 1 : 0;
 
-    stmt.run(
-      ch.channelId,
-      ch.handle,
-      ch.title,
-      ch.description,
-      ch.avatarUrl,
-      ch.subscribers,
-      ch.totalViews,
-      ch.videoCount,
-      ch.joinedDate,
-      ch.country,
-      ch.primaryLanguage,
-      JSON.stringify(ch.links),
-      ch.averageViews,
-      ch.medianViews,
-      ch.recentMedianViews,
-      ch.viewsToSubsRatio,
-      ch.variationCoefficient,
-      ch.positiveOutliersCount,
-      boolToInt(ch.adsenseDetected),
-      monetizationChangedAt,
-      ch.isTerminated ? 1 : 0,
-      boolToInt(ch.isFaceless),
-      boolToInt(ch.madeWithAi),
-      JSON.stringify(ch.detections),
-      ch.estimatedRpmLow,
-      ch.estimatedRpmHigh,
-      ch.estimatedMonthlyRevenueLow,
-      ch.estimatedMonthlyRevenueHigh,
-      JSON.stringify(ch.tags),
-      firstSeenAt,
-      ch.lastFetchedAt,
-    );
+      const stmt = this.db.prepare(`
+        INSERT INTO channels (
+          channel_id, handle, title, description, avatar_url,
+          subscribers, total_views, video_count, joined_date, country, primary_language,
+          links_json, average_views, median_views, recent_median_views, views_to_subs_ratio,
+          variation_coefficient, positive_outliers_count,
+          adsense_detected, monetization_changed_at, is_terminated, is_stub, is_faceless, made_with_ai,
+          detections_json, estimated_rpm_low, estimated_rpm_high,
+          estimated_monthly_revenue_low, estimated_monthly_revenue_high,
+          tags_json, first_seen_at, last_fetched_at
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?,
+          ?, ?,
+          ?, ?, ?
+        )
+        ON CONFLICT(channel_id) DO UPDATE SET
+          handle = COALESCE(excluded.handle, channels.handle),
+          title = CASE WHEN excluded.is_stub = 1 AND channels.is_stub = 0 THEN channels.title ELSE excluded.title END,
+          description = COALESCE(excluded.description, channels.description),
+          avatar_url = COALESCE(excluded.avatar_url, channels.avatar_url),
+          subscribers = COALESCE(excluded.subscribers, channels.subscribers),
+          total_views = COALESCE(excluded.total_views, channels.total_views),
+          video_count = COALESCE(excluded.video_count, channels.video_count),
+          joined_date = COALESCE(excluded.joined_date, channels.joined_date),
+          country = COALESCE(excluded.country, channels.country),
+          primary_language = CASE WHEN excluded.is_stub = 1 AND channels.is_stub = 0 THEN channels.primary_language ELSE COALESCE(excluded.primary_language, channels.primary_language) END,
+          links_json = CASE WHEN excluded.links_json != '[]' THEN excluded.links_json ELSE channels.links_json END,
+          average_views = CASE WHEN excluded.average_views IS NOT NULL AND excluded.average_views > 0 THEN excluded.average_views ELSE channels.average_views END,
+          median_views = CASE WHEN excluded.median_views IS NOT NULL AND excluded.median_views > 0 THEN excluded.median_views ELSE channels.median_views END,
+          recent_median_views = CASE WHEN excluded.recent_median_views IS NOT NULL AND excluded.recent_median_views > 0 THEN excluded.recent_median_views ELSE channels.recent_median_views END,
+          views_to_subs_ratio = COALESCE(excluded.views_to_subs_ratio, channels.views_to_subs_ratio),
+          variation_coefficient = COALESCE(excluded.variation_coefficient, channels.variation_coefficient),
+          positive_outliers_count = CASE WHEN excluded.is_stub = 1 AND channels.is_stub = 0 THEN channels.positive_outliers_count ELSE excluded.positive_outliers_count END,
+          adsense_detected = COALESCE(excluded.adsense_detected, channels.adsense_detected),
+          monetization_changed_at = COALESCE(excluded.monetization_changed_at, channels.monetization_changed_at),
+          is_terminated = excluded.is_terminated,
+          is_stub = MIN(channels.is_stub, excluded.is_stub),
+          is_faceless = CASE WHEN excluded.is_stub = 1 THEN channels.is_faceless ELSE excluded.is_faceless END,
+          made_with_ai = CASE WHEN excluded.is_stub = 1 THEN channels.made_with_ai ELSE excluded.made_with_ai END,
+          detections_json = CASE WHEN excluded.is_stub = 1 AND channels.is_stub = 0 THEN channels.detections_json ELSE excluded.detections_json END,
+          estimated_rpm_low = COALESCE(excluded.estimated_rpm_low, channels.estimated_rpm_low),
+          estimated_rpm_high = COALESCE(excluded.estimated_rpm_high, channels.estimated_rpm_high),
+          estimated_monthly_revenue_low = COALESCE(excluded.estimated_monthly_revenue_low, channels.estimated_monthly_revenue_low),
+          estimated_monthly_revenue_high = COALESCE(excluded.estimated_monthly_revenue_high, channels.estimated_monthly_revenue_high),
+          tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE channels.tags_json END,
+          last_fetched_at = CASE WHEN excluded.is_stub = 1 AND channels.is_stub = 0 THEN channels.last_fetched_at ELSE excluded.last_fetched_at END
+      `);
 
-    // Sync channels_fts (including top video titles if already indexed)
-    const topTitles = this.db
-      .prepare('SELECT title FROM videos WHERE channel_id = ? AND is_short = 0 ORDER BY COALESCE(views, 0) DESC LIMIT 15')
-      .all(ch.channelId) as Array<{ title?: string }>;
-    const ftsTags = [ch.tags.join(' '), ...topTitles.map((t) => t.title ?? '')].filter(Boolean).join(' ');
-    this.db.prepare('DELETE FROM channels_fts WHERE channel_id = ?').run(ch.channelId);
-    this.db
-      .prepare('INSERT INTO channels_fts (channel_id, handle, title, description, tags) VALUES (?, ?, ?, ?, ?)')
-      .run(ch.channelId, ch.handle ?? '', ch.title, ch.description ?? '', ftsTags);
+      stmt.run(
+        ch.channelId,
+        ch.handle,
+        ch.title,
+        ch.description,
+        ch.avatarUrl,
+        ch.subscribers,
+        ch.totalViews,
+        ch.videoCount,
+        ch.joinedDate,
+        ch.country,
+        ch.primaryLanguage,
+        JSON.stringify(ch.links),
+        ch.averageViews,
+        ch.medianViews,
+        ch.recentMedianViews,
+        ch.viewsToSubsRatio,
+        ch.variationCoefficient,
+        ch.positiveOutliersCount,
+        boolToInt(ch.adsenseDetected),
+        monetizationChangedAt,
+        ch.isTerminated ? 1 : 0,
+        incomingStub,
+        boolToInt(ch.isFaceless),
+        boolToInt(ch.madeWithAi),
+        JSON.stringify(ch.detections),
+        ch.estimatedRpmLow,
+        ch.estimatedRpmHigh,
+        ch.estimatedMonthlyRevenueLow,
+        ch.estimatedMonthlyRevenueHigh,
+        JSON.stringify(ch.tags),
+        firstSeenAt,
+        ch.lastFetchedAt,
+      );
 
-    return { ...ch, firstSeenAt, monetizationChangedAt };
+      // Sync channels_fts (including top video titles if already indexed)
+      const persisted = this.db
+        .prepare('SELECT handle, title, description, tags_json FROM channels WHERE channel_id = ?')
+        .get(ch.channelId) as Row | undefined;
+      const topTitles = this.db
+        .prepare('SELECT title FROM videos WHERE channel_id = ? AND is_short = 0 ORDER BY COALESCE(views, 0) DESC LIMIT 15')
+        .all(ch.channelId) as Array<{ title?: string }>;
+      const persistedTags = safeJsonParse<string[]>(persisted?.tags_json, ch.tags).join(' ');
+      const ftsTags = [persistedTags, ...topTitles.map((t) => t.title ?? '')].filter(Boolean).join(' ');
+      this.db.prepare('DELETE FROM channels_fts WHERE channel_id = ?').run(ch.channelId);
+      this.db
+        .prepare('INSERT INTO channels_fts (channel_id, handle, title, description, tags) VALUES (?, ?, ?, ?, ?)')
+        .run(
+          ch.channelId,
+          String(persisted?.handle ?? ch.handle ?? ''),
+          String(persisted?.title ?? ch.title),
+          String(persisted?.description ?? ch.description ?? ''),
+          ftsTags,
+        );
+
+      return { ...ch, firstSeenAt, monetizationChangedAt, isStub: incomingStub === 1 };
+    });
   }
 
   public markChannelTerminated(channelId: string): void {
-    const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE channels SET is_terminated = 1, last_fetched_at = ? WHERE channel_id = ?')
-      .run(now, channelId);
-    const ch = this.getChannelByIdOrHandle(channelId);
-    if (ch) {
-      this.recordSnapshot(ch);
-    }
+    this.database.transaction(() => {
+      const now = new Date().toISOString();
+      this.db
+        .prepare('UPDATE channels SET is_terminated = 1, last_fetched_at = ? WHERE channel_id = ?')
+        .run(now, channelId);
+      const ch = this.getChannelByIdOrHandle(channelId);
+      if (ch) {
+        this.recordSnapshot(ch);
+      }
+    });
   }
 
   public upsertVideos(videos: VideoRecord[]): void {
@@ -472,31 +499,34 @@ export class ResearchRepository {
     return row ? mapVideoRow(row) : null;
   }
 
-  public queryChannels(filters: ChannelQueryFilters = {}): ChannelRecord[] {
+  public queryChannelsWithMeta(
+    filters: ChannelQueryFilters = {},
+  ): { hits: ChannelRecord[]; usedRelaxedFallback: boolean } {
     const size = Math.min(Math.max(filters.size ?? 20, 1), 100);
     const offset = Math.max(filters.from ?? 0, 0);
+    const allowRelaxed = filters.allowRelaxedFallback ?? true;
 
     const runQuery = (ftsMode: 'AND' | 'OR'): ChannelRecord[] => {
-      const conditions: string[] = [];
+      const conditions: string[] = ['c.is_stub = 0'];
       const params: Array<string | number | null> = [];
 
       if (filters.query && filters.query.trim()) {
-        const rawQuery = filters.query.trim();
+        const rawQuery = normalizeText(filters.query.trim());
         if (rawQuery.startsWith('@')) {
           const handleNorm = rawQuery.replace(/^@/, '').toLowerCase();
-          conditions.push("(LOWER(REPLACE(COALESCE(c.handle, ''), '@', '')) = ? OR LOWER(c.title) LIKE ?)");
-          params.push(handleNorm, `%${handleNorm}%`);
+          const like = `%${escapeLike(handleNorm)}%`;
+          conditions.push("(LOWER(REPLACE(COALESCE(c.handle, ''), '@', '')) = ? OR LOWER(c.title) LIKE ? ESCAPE '\\')");
+          params.push(handleNorm, like);
         } else {
           const fts = toFtsQuery(rawQuery, ftsMode);
+          const like = `%${escapeLike(rawQuery.toLowerCase())}%`;
           if (fts) {
             conditions.push(
-              "(c.channel_id IN (SELECT channel_id FROM channels_fts WHERE channels_fts MATCH ?) OR c.channel_id IN (SELECT v.channel_id FROM videos v WHERE v.video_id IN (SELECT video_id FROM videos_fts WHERE videos_fts MATCH ?)) OR LOWER(c.title) LIKE ? OR LOWER(COALESCE(c.description, '')) LIKE ? OR LOWER(c.tags_json) LIKE ?)",
+              "(c.channel_id IN (SELECT channel_id FROM channels_fts WHERE channels_fts MATCH ?) OR c.channel_id IN (SELECT v.channel_id FROM videos v WHERE v.video_id IN (SELECT video_id FROM videos_fts WHERE videos_fts MATCH ?)) OR LOWER(c.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.description, '')) LIKE ? ESCAPE '\\' OR LOWER(c.tags_json) LIKE ? ESCAPE '\\')",
             );
-            const like = `%${rawQuery.toLowerCase()}%`;
             params.push(fts, fts, like, like, like);
           } else {
-            const like = `%${rawQuery.toLowerCase()}%`;
-            conditions.push("(LOWER(c.title) LIKE ? OR LOWER(COALESCE(c.description, '')) LIKE ?)");
+            conditions.push("(LOWER(c.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.description, '')) LIKE ? ESCAPE '\\')");
             params.push(like, like);
           }
         }
@@ -504,14 +534,26 @@ export class ResearchRepository {
 
       if (filters.language && filters.language.trim()) {
         const langPrefix = filters.language.trim().toLowerCase().split(/[-_]/)[0];
-        conditions.push("LOWER(COALESCE(c.primary_language, '')) LIKE ?");
-        params.push(`${langPrefix}%`);
+        conditions.push("LOWER(COALESCE(c.primary_language, '')) LIKE ? ESCAPE '\\'");
+        params.push(`${escapeLike(langPrefix)}%`);
       }
 
-      const joinedFrom = resolveRecencyDate(filters.joinedDateFrom || filters.publishedAtFrom);
-      if (joinedFrom && filters.joinedDateFrom) {
-        conditions.push('(c.joined_date IS NOT NULL AND c.joined_date >= ?)');
-        params.push(joinedFrom);
+      if (filters.joinedDateFrom) {
+        const joinedFrom = resolveRecencyDate(filters.joinedDateFrom);
+        if (joinedFrom) {
+          conditions.push('(c.joined_date IS NOT NULL AND c.joined_date >= ?)');
+          params.push(joinedFrom);
+        }
+      }
+
+      if (filters.publishedAtFrom) {
+        const pubFrom = resolveRecencyDate(filters.publishedAtFrom);
+        if (pubFrom) {
+          conditions.push(
+            'EXISTS (SELECT 1 FROM videos v WHERE v.channel_id = c.channel_id AND v.is_short = 0 AND v.published_at IS NOT NULL AND v.published_at >= ?)',
+          );
+          params.push(pubFrom);
+        }
       }
 
       if (filters.subscribersFrom !== undefined) {
@@ -554,8 +596,12 @@ export class ResearchRepository {
         conditions.push('c.adsense_detected = ?');
         params.push(filters.monetizationAdsense ? 1 : 0);
       }
-      if (filters.monetizationChanged) {
-        conditions.push('c.monetization_changed_at IS NOT NULL');
+      if (filters.monetizationChanged !== undefined) {
+        conditions.push(
+          filters.monetizationChanged
+            ? 'c.monetization_changed_at IS NOT NULL'
+            : 'c.monetization_changed_at IS NULL',
+        );
       }
       if (filters.terminated !== undefined) {
         conditions.push('c.is_terminated = ?');
@@ -568,6 +614,18 @@ export class ResearchRepository {
       if (filters.madeWithAi !== undefined) {
         conditions.push('c.made_with_ai = ?');
         params.push(filters.madeWithAi ? 1 : 0);
+      }
+
+      if (filters.excludeNiche && filters.excludeNiche.length > 0) {
+        for (const rawKw of filters.excludeNiche) {
+          const kw = rawKw.toLowerCase().trim();
+          if (!kw) continue;
+          const like = `%${escapeLike(kw)}%`;
+          conditions.push(
+            "NOT (LOWER(c.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.description, '')) LIKE ? ESCAPE '\\' OR LOWER(c.tags_json) LIKE ? ESCAPE '\\')",
+          );
+          params.push(like, like, like);
+        }
       }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -583,37 +641,33 @@ export class ResearchRepository {
 
       const rows = this.db
         .prepare(`SELECT c.* FROM channels c ${whereClause} ORDER BY ${orderCol} ${orderDir} LIMIT ? OFFSET ?`)
-        .all(...params, size * 2, offset) as Row[];
+        .all(...params, size, offset) as Row[];
 
-      let results = rows.map(mapChannelRow);
-
-      if (filters.excludeNiche && filters.excludeNiche.length > 0) {
-        const excluded = filters.excludeNiche.map((k) => k.toLowerCase().trim()).filter(Boolean);
-        results = results.filter((c) => {
-          const hay = `${c.title} ${c.description ?? ''} ${c.tags.join(' ')}`.toLowerCase();
-          return !excluded.some((kw) => hay.includes(kw));
-        });
-      }
-
-      return results;
+      return rows.map(mapChannelRow);
     };
 
     const strict = runQuery('AND');
+    let usedRelaxedFallback = false;
     const isMultiWord = Boolean(
       filters.query && !filters.query.trim().startsWith('@') && filters.query.trim().split(/\s+/).length >= 2,
     );
-    if (isMultiWord && strict.length < Math.min(5, size)) {
+    if (allowRelaxed && isMultiWord && strict.length < Math.min(5, size)) {
       const seen = new Set(strict.map((c) => c.channelId));
       const relaxed = runQuery('OR');
       for (const ch of relaxed) {
         if (seen.has(ch.channelId)) continue;
         seen.add(ch.channelId);
         strict.push(ch);
+        usedRelaxedFallback = true;
         if (strict.length >= size) break;
       }
     }
 
-    return strict.slice(0, size);
+    return { hits: strict.slice(0, size), usedRelaxedFallback };
+  }
+
+  public queryChannels(filters: ChannelQueryFilters = {}): ChannelRecord[] {
+    return this.queryChannelsWithMeta(filters).hits;
   }
 
   public queryOutliers(filters: OutlierQueryFilters = {}): OutlierHit[] {
@@ -636,16 +690,16 @@ export class ResearchRepository {
       }
 
       if (filters.query && filters.query.trim()) {
-        const rawQuery = filters.query.trim();
+        const rawQuery = normalizeText(filters.query.trim());
         const fts = toFtsQuery(rawQuery, ftsMode);
-        const like = `%${rawQuery.toLowerCase()}%`;
+        const like = `%${escapeLike(rawQuery.toLowerCase())}%`;
         if (fts) {
           conditions.push(
-            '(v.video_id IN (SELECT video_id FROM videos_fts WHERE videos_fts MATCH ?) OR LOWER(v.title) LIKE ? OR LOWER(c.title) LIKE ?)',
+            "(v.video_id IN (SELECT video_id FROM videos_fts WHERE videos_fts MATCH ?) OR LOWER(v.title) LIKE ? ESCAPE '\\' OR LOWER(c.title) LIKE ? ESCAPE '\\')",
           );
           params.push(fts, like, like);
         } else {
-          conditions.push('(LOWER(v.title) LIKE ? OR LOWER(c.title) LIKE ?)');
+          conditions.push("(LOWER(v.title) LIKE ? ESCAPE '\\' OR LOWER(c.title) LIKE ? ESCAPE '\\')");
           params.push(like, like);
         }
       }
@@ -653,9 +707,9 @@ export class ResearchRepository {
       if (filters.language && filters.language.trim()) {
         const langPrefix = filters.language.trim().toLowerCase().split(/[-_]/)[0];
         conditions.push(
-          "(LOWER(COALESCE(v.default_audio_language, c.primary_language, '')) LIKE ?)",
+          "LOWER(COALESCE(v.default_audio_language, c.primary_language, '')) LIKE ? ESCAPE '\\'",
         );
-        params.push(`${langPrefix}%`);
+        params.push(`${escapeLike(langPrefix)}%`);
       }
 
       const publishedFrom = resolveRecencyDate(filters.publishedAtFrom);
@@ -697,6 +751,21 @@ export class ResearchRepository {
         params.push(filters.durationTo);
       }
 
+      if (filters.excludeKeyword && filters.excludeKeyword.length > 0) {
+        for (const rawKw of filters.excludeKeyword) {
+          const kw = rawKw.toLowerCase().trim();
+          if (!kw) continue;
+          const like = `%${escapeLike(kw)}%`;
+          conditions.push(
+            "NOT (LOWER(v.title) LIKE ? ESCAPE '\\' OR LOWER(c.title) LIKE ? ESCAPE '\\')",
+          );
+          params.push(like, like);
+        }
+      }
+
+      const hasTitlePattern = Boolean(filters.titlePattern && filters.titlePattern.trim());
+      const sqlLimit = hasTitlePattern ? Math.min(size * 5, 500) : size;
+
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       const orderMap: Record<string, string> = {
         averageViewsRatio: 'COALESCE(v.average_views_ratio, 0)',
@@ -722,7 +791,7 @@ export class ResearchRepository {
           ORDER BY ${orderCol} ${orderDir}
           LIMIT ? OFFSET ?
         `)
-        .all(...params, size * 3, offset) as Row[];
+        .all(...params, sqlLimit, offset) as Row[];
 
       let hits: OutlierHit[] = rows.map((row) => {
         const video = mapVideoRow(row);
@@ -740,17 +809,9 @@ export class ResearchRepository {
         };
       });
 
-      if (filters.titlePattern && filters.titlePattern.trim()) {
-        const regex = wildcardToRegExp(filters.titlePattern.trim());
-        hits = hits.filter((h) => regex.test(h.title));
-      }
-
-      if (filters.excludeKeyword && filters.excludeKeyword.length > 0) {
-        const excluded = filters.excludeKeyword.map((k) => k.toLowerCase().trim()).filter(Boolean);
-        hits = hits.filter((h) => {
-          const hay = `${h.title} ${h.channelTitle}`.toLowerCase();
-          return !excluded.some((kw) => hay.includes(kw));
-        });
+      if (hasTitlePattern) {
+        const pat = filters.titlePattern!.trim();
+        hits = hits.filter((h) => matchesGlob(h.title, pat));
       }
 
       return hits;
@@ -789,16 +850,16 @@ export class ResearchRepository {
       params.push(filters.subscribersTo);
     }
     if (filters.query && filters.query.trim()) {
-      const rawQuery = filters.query.trim();
+      const rawQuery = normalizeText(filters.query.trim());
       const fts = toFtsQuery(rawQuery);
-      const like = `%${rawQuery.toLowerCase()}%`;
+      const like = `%${escapeLike(rawQuery.toLowerCase())}%`;
       if (fts) {
         conditions.push(
-          '(c.channel_id IN (SELECT channel_id FROM channels_fts WHERE channels_fts MATCH ?) OR LOWER(c.title) LIKE ? OR LOWER(c.tags_json) LIKE ?)',
+          "(c.channel_id IN (SELECT channel_id FROM channels_fts WHERE channels_fts MATCH ?) OR LOWER(c.title) LIKE ? ESCAPE '\\' OR LOWER(c.tags_json) LIKE ? ESCAPE '\\')",
         );
         params.push(fts, like, like);
       } else {
-        conditions.push('(LOWER(c.title) LIKE ? OR LOWER(c.tags_json) LIKE ?)');
+        conditions.push("(LOWER(c.title) LIKE ? ESCAPE '\\' OR LOWER(c.tags_json) LIKE ? ESCAPE '\\')");
         params.push(like, like);
       }
     }
@@ -899,7 +960,7 @@ export class ResearchRepository {
 
     return {
       dbPath: this.database.path,
-      channelsCount: count('SELECT COUNT(*) AS cnt FROM channels'),
+      channelsCount: count('SELECT COUNT(*) AS cnt FROM channels WHERE is_stub = 0'),
       videosCount: count('SELECT COUNT(*) AS cnt FROM videos WHERE is_short = 0'),
       shortsCount: count('SELECT COUNT(*) AS cnt FROM videos WHERE is_short = 1'),
       outliersCount: count('SELECT COUNT(*) AS cnt FROM videos WHERE is_outlier = 1'),

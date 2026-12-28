@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+import { z } from 'zod';
 import type {
   ChannelRecord,
   NicheAnalyzerScores,
@@ -27,13 +28,17 @@ async function mapWithConcurrency<T, R>(
   items: T[],
   limit: number,
   worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
   let cursor = 0;
   async function run() {
     while (cursor < items.length) {
       const idx = cursor++;
-      results[idx] = await worker(items[idx]);
+      try {
+        results[idx] = { status: 'fulfilled', value: await worker(items[idx]) };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
     }
   }
   const runners = Array.from({ length: Math.min(limit, items.length) }, () => run());
@@ -73,6 +78,7 @@ export async function crawlNiche(
   const window = options.window ?? 'year';
   const excludeLower = (options.excludeNiche ?? []).map((s) => s.toLowerCase().trim()).filter(Boolean);
   const extractSponsors = options.extractSponsors ?? true;
+  const langFilter = options.language?.trim().toLowerCase().split(/[-_]/)[0] || null;
 
   const [videoHits, channelHits] = await Promise.all([
     searchYouTubeVideos(query, { uploadDate: window, pages: 2 }),
@@ -81,10 +87,14 @@ export async function crawlNiche(
 
   const orderedIds: string[] = [];
   const seen = new Set<string>();
+  const excluded = new Set<string>();
   const addCandidate = (channelId: string, label: string) => {
-    if (!channelId || seen.has(channelId)) return;
+    if (!channelId || seen.has(channelId) || excluded.has(channelId)) return;
     const lower = label.toLowerCase();
-    if (excludeLower.some((kw) => lower.includes(kw))) return;
+    if (excludeLower.some((kw) => lower.includes(kw))) {
+      excluded.add(channelId);
+      return;
+    }
     seen.add(channelId);
     orderedIds.push(channelId);
   };
@@ -105,11 +115,24 @@ export async function crawlNiche(
 
   await mapWithConcurrency(targets, 3, async (channelId) => {
     try {
+      // Defer persistence if langFilter is active so non-matching channels never pollute SQLite
       const res = await fetchChannelWithVideos(repo, channelId, {
         maxVideos: videosPerChannel,
         forceRefresh: options.forceRefresh,
         cacheTtlMs: DEFAULT_CACHE_TTL_MS,
+        skipAdsenseCheck: true,
+        persist: !langFilter,
       });
+
+      if (langFilter && res.channel.primaryLanguage && !res.channel.primaryLanguage.toLowerCase().startsWith(langFilter)) {
+        return;
+      }
+
+      if (langFilter && res.source === 'live') {
+        const saved = repo.upsertChannel(res.channel);
+        repo.upsertVideos(res.videos);
+        repo.recordSnapshot(saved);
+      }
 
       if (res.source === 'cache') {
         channelsFromCache++;
@@ -119,7 +142,6 @@ export async function crawlNiche(
       videosIndexed += res.videos.length;
 
       if (extractSponsors && res.source === 'live' && res.videos.length > 0) {
-        // Enrich top 2 videos by views for real description sponsor links
         const topVideos = [...res.videos]
           .sort((a, b) => (b.views ?? 0) - (a.views ?? 0))
           .slice(0, 2);
@@ -151,30 +173,108 @@ export async function crawlNiche(
   };
 }
 
-export function parseSeedListFile(filePath: string): string[] {
-  const raw = readFileSync(filePath, 'utf8').trim();
+const SEED_TOKEN_RE = /^(?:@[A-Za-z0-9._-]+|UC[\w-]{22}|https?:\/\/(?:www\.|m\.)?youtube\.com\/.+)$/i;
+const ALLOWED_SEED_EXTS = new Set(['.txt', '.csv', '.json']);
+const MAX_SEED_FILE_BYTES = 256 * 1024;
+
+function assertAllowedPath(filePath: string, allowedRoots?: string[]): string {
+  const abs = resolve(filePath);
+  if (!allowedRoots || allowedRoots.length === 0) return abs;
+  const ok = allowedRoots.some((root) => {
+    const absRoot = resolve(root);
+    return abs === absRoot || abs.startsWith(`${absRoot}/`);
+  });
+  if (!ok) {
+    throw new Error(`Path is outside allowed roots: ${filePath}`);
+  }
+  return abs;
+}
+
+function parseFirstCsvField(line: string, delimiter: string): string {
+  let i = 0;
+  while (i < line.length && line[i] === ' ') i++;
+  if (line[i] === '"') {
+    i++;
+    let out = '';
+    while (i < line.length) {
+      if (line[i] === '"') {
+        if (line[i + 1] === '"') {
+          out += '"';
+          i += 2;
+        } else {
+          break;
+        }
+      } else {
+        out += line[i++];
+      }
+    }
+    return out.trim();
+  }
+  const idx = line.indexOf(delimiter, i);
+  return (idx === -1 ? line.slice(i) : line.slice(i, idx)).trim().replace(/^['"]|['"]$/g, '');
+}
+
+export function parseSeedListFile(
+  filePath: string,
+  options: { allowedRoots?: string[] } = {},
+): string[] {
+  const absPath = assertAllowedPath(filePath, options.allowedRoots);
+  const ext = extname(absPath).toLowerCase();
+  if (!ALLOWED_SEED_EXTS.has(ext)) {
+    throw new Error(`Unsupported seed file extension "${ext}". Allowed: .txt, .csv, .json`);
+  }
+  const st = statSync(absPath);
+  if (!st.isFile()) {
+    throw new Error('Seed path must be a regular file');
+  }
+  if (st.size > MAX_SEED_FILE_BYTES) {
+    throw new Error(`Seed file exceeds ${MAX_SEED_FILE_BYTES} bytes limit`);
+  }
+
+  const raw = readFileSync(absPath, 'utf8').trim();
   if (!raw) return [];
 
-  if (filePath.toLowerCase().endsWith('.json')) {
+  const seeds: string[] = [];
+  const seen = new Set<string>();
+  const addValid = (candidate: unknown) => {
+    const val = String(candidate ?? '').trim();
+    if (!val || !SEED_TOKEN_RE.test(val) || seen.has(val)) return;
+    seen.add(val);
+    seeds.push(val);
+  };
+
+  if (ext === '.json') {
     const parsed = JSON.parse(raw) as unknown;
     const arr = Array.isArray(parsed)
       ? parsed
       : Array.isArray((parsed as { seeds?: unknown[] })?.seeds)
         ? (parsed as { seeds: unknown[] }).seeds
         : [];
-    return [...new Set(arr.map((x) => String(x).trim()).filter(Boolean))];
+    for (const item of arr) {
+      if (typeof item === 'string') {
+        addValid(item);
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        addValid(obj.handle ?? obj.channelId ?? obj.url ?? obj.channel ?? '');
+      }
+    }
+    return seeds;
   }
 
-  const seeds: string[] = [];
-  const seen = new Set<string>();
-  for (const line of raw.split(/\r?\n/)) {
+  const lines = raw.split(/\r?\n/);
+  const firstDataLine = lines.find((l) => l.trim() && !l.trim().startsWith('#')) ?? '';
+  const delimiter = firstDataLine.includes('\t')
+    ? '\t'
+    : firstDataLine.includes(';')
+      ? ';'
+      : ',';
+
+  for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const firstCol = trimmed.split(',')[0].trim().replace(/^["']|["']$/g, '');
-    if (!firstCol || /^handle$|^channel$/i.test(firstCol)) continue;
-    if (seen.has(firstCol)) continue;
-    seen.add(firstCol);
-    seeds.push(firstCol);
+    const firstCol = parseFirstCsvField(trimmed, delimiter);
+    if (!firstCol || /^(handle|channel|channel_id|channelid|url|seed)$/i.test(firstCol)) continue;
+    addValid(firstCol);
   }
   return seeds;
 }
@@ -182,6 +282,7 @@ export function parseSeedListFile(filePath: string): string[] {
 export interface SeedSnowballOptions {
   seeds?: string[];
   filePath?: string;
+  allowedRoots?: string[];
   videosPerChannel?: number;
   snowballDepth?: number;
   maxSnowball?: number;
@@ -205,8 +306,13 @@ export async function crawlSeedSnowball(
   repo: ResearchRepository,
   options: SeedSnowballOptions = {},
 ): Promise<SeedSnowballResult> {
-  const fromFile = options.filePath ? parseSeedListFile(options.filePath) : [];
-  const combined = [...new Set([...(options.seeds ?? []), ...fromFile].map((s) => s.trim()).filter(Boolean))].slice(0, 60);
+  const fromFile = options.filePath
+    ? parseSeedListFile(options.filePath, { allowedRoots: options.allowedRoots })
+    : [];
+  const validInline = (options.seeds ?? [])
+    .map((s) => s.trim())
+    .filter((s) => s && SEED_TOKEN_RE.test(s));
+  const combined = [...new Set([...validInline, ...fromFile])].slice(0, 60);
 
   const videosPerChannel = Math.min(Math.max(options.videosPerChannel ?? 30, 10), 120);
   const snowballDepth = Math.min(Math.max(options.snowballDepth ?? 1, 0), 1);
@@ -229,6 +335,7 @@ export async function crawlSeedSnowball(
         maxVideos: videosPerChannel,
         forceRefresh: options.forceRefresh,
         cacheTtlMs: DEFAULT_CACHE_TTL_MS,
+        skipAdsenseCheck: true,
       });
       seedChannelIds.add(res.channel.channelId);
       if (res.source === 'cache') seedsFromCache++;
@@ -261,7 +368,8 @@ export async function crawlSeedSnowball(
         }
       }
     } catch (error) {
-      failed.push({ seed, error: error instanceof Error ? error.message : String(error) });
+      // Never echo unexpected raw input beyond validated seed token length
+      failed.push({ seed: seed.slice(0, 80), error: error instanceof Error ? error.message : String(error) });
     }
   });
 
@@ -275,17 +383,24 @@ export async function crawlSeedSnowball(
 
   await mapWithConcurrency(snowballTargets, 3, async (cid) => {
     try {
+      // Defer DB persistence until langFilter passes so off-language neighbours never pollute SQLite
       const res = await fetchChannelWithVideos(repo, cid, {
         maxVideos: Math.min(videosPerChannel, 25),
         forceRefresh: options.forceRefresh,
         cacheTtlMs: DEFAULT_CACHE_TTL_MS,
+        skipAdsenseCheck: true,
+        persist: !langFilter,
       });
       if (
         langFilter &&
-        res.channel.primaryLanguage &&
-        !res.channel.primaryLanguage.toLowerCase().startsWith(langFilter)
+        (!res.channel.primaryLanguage || !res.channel.primaryLanguage.toLowerCase().startsWith(langFilter))
       ) {
         return;
+      }
+      if (langFilter && res.source === 'live') {
+        const saved = repo.upsertChannel(res.channel);
+        repo.upsertVideos(res.videos);
+        repo.recordSnapshot(saved);
       }
       snowballCrawled++;
       videosIndexed += res.videos.length;
@@ -565,7 +680,12 @@ export async function analyzeNiche(
     });
     channels = [rel.seed, ...rel.related.map((r) => r.channel)];
   } else if (input.query) {
-    const existing = repo.queryChannels({ query: input.query, language: input.language, size: maxChannels });
+    const existing = repo.queryChannelsWithMeta({
+      query: input.query,
+      language: input.language,
+      size: maxChannels,
+      allowRelaxedFallback: false,
+    }).hits;
     if (input.forceCrawl || existing.length < Math.min(10, maxChannels)) {
       await crawlNiche(repo, input.query, {
         maxChannels,
@@ -575,9 +695,18 @@ export async function analyzeNiche(
         extractSponsors: true,
       });
     }
-    channels = repo.queryChannels({ query: input.query, language: input.language, size: maxChannels });
+    channels = repo.queryChannelsWithMeta({
+      query: input.query,
+      language: input.language,
+      size: maxChannels,
+      allowRelaxedFallback: false,
+    }).hits;
   } else {
-    channels = repo.queryChannels({ language: input.language, size: maxChannels });
+    channels = repo.queryChannelsWithMeta({
+      language: input.language,
+      size: maxChannels,
+      allowRelaxedFallback: false,
+    }).hits;
   }
 
   const allTitles: string[] = [];
@@ -648,6 +777,13 @@ export async function analyzeNiche(
   ).length;
   const terminatedCount = channels.filter((c) => c.isTerminated).length;
 
+  const newcomerRatios = newcomers
+    .map((c) => c.viewsToSubsRatio)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const establishedRatios = established
+    .map((c) => c.viewsToSubsRatio)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+
   return {
     query: input.query ?? null,
     relatedChannelId: input.relatedChannelId ?? null,
@@ -668,14 +804,10 @@ export async function analyzeNiche(
     cohorts: {
       newcomersCount: newcomers.length,
       newcomersAvgViewsToSubs:
-        newcomers.length > 0
-          ? Number(mean(newcomers.map((c) => c.viewsToSubsRatio ?? 0)).toFixed(2))
-          : null,
+        newcomerRatios.length > 0 ? Number(mean(newcomerRatios).toFixed(2)) : null,
       establishedCount: established.length,
       establishedAvgViewsToSubs:
-        established.length > 0
-          ? Number(mean(established.map((c) => c.viewsToSubsRatio ?? 0)).toFixed(2))
-          : null,
+        establishedRatios.length > 0 ? Number(mean(establishedRatios).toFixed(2)) : null,
       smallBreakouts,
     },
     momentum:
@@ -728,39 +860,57 @@ export interface WatchlistRunResult {
   digestPath: string | null;
 }
 
+const WatchlistFileSchema = z.object({
+  niches: z.array(
+    z.object({
+      name: z.string().min(1),
+      search: z.object({
+        query: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+        language: z.union([z.string(), z.array(z.string())]).optional(),
+        publishedAtFrom: z.enum(['month', 'trimester', 'semester', 'year']).optional(),
+        size: z.number().int().min(1).max(60).optional(),
+        maxChannels: z.number().int().min(1).max(60).optional(),
+        videosPerChannel: z.number().int().min(10).max(120).optional(),
+        excludeNiche: z.array(z.string()).optional(),
+      }),
+    }),
+  ),
+});
+
 export async function runWatchlist(
   repo: ResearchRepository,
-  options: { nicheName?: string; workspaceDir?: string } = {},
+  options: { nicheName?: string; workspaceDir?: string; allowedRoots?: string[] } = {},
 ): Promise<WatchlistRunResult> {
   const today = new Date().toISOString().slice(0, 10);
   const nowIso = new Date().toISOString();
+  const safeWorkspaceDir = options.workspaceDir
+    ? assertAllowedPath(options.workspaceDir, options.allowedRoots)
+    : undefined;
 
-  // Sync optional watchlist/config.json from workspaceDir if present
-  if (options.workspaceDir) {
-    const configPath = join(options.workspaceDir, 'watchlist', 'config.json');
+  // Sync optional watchlist/config.json from workspaceDir if present (validated strictly with Zod)
+  if (safeWorkspaceDir) {
+    const configPath = join(safeWorkspaceDir, 'watchlist', 'config.json');
     if (existsSync(configPath)) {
-      try {
-        const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
-          niches?: Array<{ name: string; search: Record<string, unknown> }>;
-        };
-        for (const n of raw.niches ?? []) {
-          const query = Array.isArray(n.search?.query)
-            ? String(n.search.query[0] ?? n.name)
-            : String(n.search?.query ?? n.name);
-          const existing = repo.getWatchlistConfig(n.name);
-          repo.saveWatchlistConfig({
-            name: n.name,
-            search: {
-              query,
-              publishedAtFrom: (n.search?.publishedAtFrom as RecencyToken) ?? 'month',
-              maxChannels: Number(n.search?.size ?? 15),
-              videosPerChannel: 30,
-            },
-            lastRunAt: existing?.lastRunAt ?? null,
-          });
-        }
-      } catch {
-        // Ignore malformed workspace config
+      const parsedJson = JSON.parse(readFileSync(configPath, 'utf8')) as unknown;
+      const validated = WatchlistFileSchema.parse(parsedJson);
+      for (const n of validated.niches) {
+        const rawQuery = n.search.query;
+        const query = Array.isArray(rawQuery) ? String(rawQuery[0]) : String(rawQuery ?? n.name);
+        const rawLang = n.search.language;
+        const language = Array.isArray(rawLang) ? rawLang : rawLang ? [rawLang] : undefined;
+        const existing = repo.getWatchlistConfig(n.name);
+        repo.saveWatchlistConfig({
+          name: n.name,
+          search: {
+            query,
+            language,
+            publishedAtFrom: (n.search.publishedAtFrom as RecencyToken) ?? 'month',
+            maxChannels: n.search.maxChannels ?? n.search.size ?? 15,
+            videosPerChannel: n.search.videosPerChannel ?? 30,
+            excludeNiche: n.search.excludeNiche,
+          },
+          lastRunAt: existing?.lastRunAt ?? null,
+        });
       }
     }
   }
@@ -778,17 +928,21 @@ export async function runWatchlist(
     const isBaseline = !cfg.lastRunAt;
     const prevRunIso = cfg.lastRunAt;
 
-    await crawlNiche(repo, cfg.search.query, {
+    const crawlRes = await crawlNiche(repo, cfg.search.query, {
       maxChannels: cfg.search.maxChannels ?? 15,
       videosPerChannel: cfg.search.videosPerChannel ?? 30,
       window: cfg.search.publishedAtFrom ?? 'month',
+      language: cfg.search.language?.[0],
       excludeNiche: cfg.search.excludeNiche,
       forceRefresh: !isBaseline,
     });
 
     const channels = repo.queryChannels({
       query: cfg.search.query,
+      language: cfg.search.language?.[0],
+      excludeNiche: cfg.search.excludeNiche,
       size: cfg.search.maxChannels ?? 20,
+      allowRelaxedFallback: false,
     });
 
     const newChannels: WatchlistRunResult['niches'][0]['newChannels'] = [];
@@ -845,13 +999,17 @@ export async function runWatchlist(
       }
     }
 
-    repo.saveWatchlistConfig({ ...cfg, lastRunAt: nowIso });
+    // Do not advance lastRunAt if every single channel fetch failed
+    const succeeded = crawlRes.channelsCrawled + crawlRes.channelsFromCache;
+    if (succeeded > 0 || crawlRes.failedChannels.length === 0) {
+      repo.saveWatchlistConfig({ ...cfg, lastRunAt: nowIso });
+    }
     results.push({ name: cfg.name, isBaseline, newChannels, movers, adChanges, terminated });
   }
 
   let digestPath: string | null = null;
-  if (options.workspaceDir && results.length > 0) {
-    const dir = join(options.workspaceDir, 'watchlist');
+  if (safeWorkspaceDir && results.length > 0) {
+    const dir = join(safeWorkspaceDir, 'watchlist');
     mkdirSync(dir, { recursive: true });
     digestPath = join(dir, `${today}.md`);
     const lines: string[] = [`# Watchlist Digest: ${today}`, ''];
@@ -862,7 +1020,9 @@ export async function runWatchlist(
       lines.push(`- Movers (>50% median jump): ${r.movers.length}`);
       for (const m of r.movers) lines.push(`  - ${m.handle ?? m.title}: ${m.prevMedianViews} -> ${m.currentMedianViews} (+${m.changePct}%)`);
       lines.push(`- AdSense changes: ${r.adChanges.length}`);
+      for (const a of r.adChanges) lines.push(`  - ${a.handle ?? a.title}: adsenseDetected=${String(a.adsenseDetected)}`);
       lines.push(`- Newly terminated: ${r.terminated.length}`);
+      for (const t of r.terminated) lines.push(`  - ${t.handle ?? t.title} (${t.channelId})`);
       lines.push('');
     }
     writeFileSync(digestPath, lines.join('\n'), 'utf8');

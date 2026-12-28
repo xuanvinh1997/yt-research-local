@@ -5,6 +5,7 @@ import { findRelatedChannels } from './crawler.js';
 import { mean, median } from './stats.js';
 import { clusterVideosByTopic } from './clustering.js';
 import { aggregateTitleFormulas } from './formulas.js';
+import { tokenizeUnicode } from './text.js';
 
 export type DurationBucketLabel = '<8m' | '8-15m' | '15-25m' | '25-45m' | '>45m';
 
@@ -53,12 +54,14 @@ export function computeDurationBuckets(videos: VideoRecord[]): DurationBucketSta
 }
 
 export function computeUploadsPerWeek(videos: VideoRecord[], nowMs: number = Date.now()): number {
+  const longFormDated = videos
+    .filter((v) => !v.isShort && v.publishedAt)
+    .map((v) => Date.parse(v.publishedAt!))
+    .filter((t) => Number.isFinite(t) && t <= nowMs + 86_400_000);
+  if (longFormDated.length === 0) return 0;
+
   const ninetyDaysAgo = nowMs - 90 * 86_400_000;
-  const recent = videos.filter((v) => {
-    if (v.isShort || !v.publishedAt) return false;
-    const t = Date.parse(v.publishedAt);
-    return Number.isFinite(t) && t >= ninetyDaysAgo;
-  }).length;
+  const recent = longFormDated.filter((t) => t >= ninetyDaysAgo).length;
   return Number((recent / (90 / 7)).toFixed(2));
 }
 
@@ -131,7 +134,7 @@ export async function compareChannels(
   options: { competitorInputs?: string[]; maxCompetitors?: number } = {},
 ): Promise<ChannelBenchmarkReport> {
   const maxCompetitors = Math.min(Math.max(options.maxCompetitors ?? 5, 1), 10);
-  const targetRes = await fetchChannelWithVideos(repo, targetInput, { maxVideos: 60 });
+  const targetRes = await fetchChannelWithVideos(repo, targetInput, { maxVideos: 50 });
   const targetCh = targetRes.channel;
   const targetVideos = targetRes.videos;
 
@@ -140,7 +143,7 @@ export async function compareChannels(
   if (options.competitorInputs && options.competitorInputs.length > 0) {
     for (const ci of options.competitorInputs.slice(0, maxCompetitors)) {
       try {
-        const res = await fetchChannelWithVideos(repo, ci, { maxVideos: 40 });
+        const res = await fetchChannelWithVideos(repo, ci, { maxVideos: 50 });
         if (res.channel.channelId === targetCh.channelId) continue;
         compEntries.push({ channel: res.channel, videos: res.videos, coWatched: false });
       } catch {
@@ -152,7 +155,7 @@ export async function compareChannels(
       maxCandidates: Math.max(maxCompetitors + 4, 8),
     });
     for (const r of rel.related.slice(0, maxCompetitors)) {
-      const vids = repo.getChannelVideos(r.channel.channelId, false, 40);
+      const vids = repo.getChannelVideos(r.channel.channelId, false, 50);
       compEntries.push({ channel: r.channel, videos: vids, coWatched: r.coWatched });
     }
   }
@@ -197,13 +200,26 @@ export async function compareChannels(
       ? [...viableCompBuckets].sort((a, b) => b.avgRatio - a.avgRatio)[0].bucket
       : null;
 
-  const targetTitleHaystack = targetVideos.map((v) => v.title.toLowerCase()).join(' ');
+  // Tokenized comparison avoids substring bugs (e.g. "Paint" falsely hiding topic term "ai")
+  const targetTokenSet = new Set(
+    targetVideos.flatMap((v) => tokenizeUnicode(v.title, { minLength: 2, removeStopwords: true })),
+  );
+  const targetBigramSet = new Set<string>();
+  for (const v of targetVideos) {
+    const ws = tokenizeUnicode(v.title, { minLength: 2, removeStopwords: true });
+    for (let i = 0; i < ws.length - 1; i++) targetBigramSet.add(`${ws[i]} ${ws[i + 1]}`);
+  }
+  const hasTerm = (term: string): boolean => {
+    const norm = term.toLowerCase().trim();
+    return norm.includes(' ') ? targetBigramSet.has(norm) : targetTokenSet.has(norm);
+  };
+
   const targetFormulas = new Set(targetVideos.map((v) => v.titleFormula).filter(Boolean));
   const compHits = compEntries.flatMap((e) => e.videos.map((v) => toOutlierHit(v, e.channel)));
 
   const clusters = clusterVideosByTopic(compHits, { similarityThreshold: 0.16, maxClusters: 12 });
   const topicGaps = clusters.clusters
-    .filter((c) => c.avgRatio >= 1.3 && !c.terms.some((t) => targetTitleHaystack.includes(t)))
+    .filter((c) => c.avgRatio >= 1.3 && (compEntries.length < 2 || c.channelCount >= 2) && !c.terms.some(hasTerm))
     .slice(0, 5)
     .map((c) => ({
       label: c.label,
