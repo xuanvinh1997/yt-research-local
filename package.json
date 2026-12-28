@@ -1,6 +1,6 @@
 {
   "name": "yt-research-local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Free, zero-credit local YouTube research MCP server, CLI, and 18 AI agent skills powered by youtubei.js and SQLite.",
   "type": "module",
   "license": "MIT",
@@ -44,7 +44,8 @@
     "validate": "node scripts/validate-skills.mjs",
     "mcp": "node dist/cli/index.js mcp",
     "dev": "tsx src/cli/index.ts",
-    "install:agy": "node scripts/install-agy.mjs"
+    "install:agy": "node scripts/install-agy.mjs",
+    "watchlist:schedule": "node scripts/setup-watchlist-cron.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

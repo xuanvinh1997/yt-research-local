@@ -53,6 +53,8 @@ export class LocalDatabase {
         adsense_detected INTEGER,
         monetization_changed_at TEXT,
         is_terminated INTEGER NOT NULL DEFAULT 0,
+        is_faceless INTEGER,
+        made_with_ai INTEGER,
         detections_json TEXT NOT NULL DEFAULT '{}',
         estimated_rpm_low REAL,
         estimated_rpm_high REAL,
@@ -156,6 +158,8 @@ export class LocalDatabase {
     // Safe additive migrations for existing local SQLite caches
     this.ensureColumn('channels', 'primary_language', 'TEXT');
     this.ensureColumn('channels', 'recent_median_views', 'REAL');
+    this.ensureColumn('channels', 'is_faceless', 'INTEGER');
+    this.ensureColumn('channels', 'made_with_ai', 'INTEGER');
     this.ensureColumn('videos', 'median_views_ratio', 'REAL');
   }
 

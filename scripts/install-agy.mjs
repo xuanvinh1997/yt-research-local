@@ -24,7 +24,7 @@ cpSync(join(ROOT, 'README.md'), join(DEST, 'README.md'));
 const pluginJson = {
   name: 'yt-research-local',
   displayName: 'YouTube Research Local',
-  version: '0.2.0',
+  version: '0.3.0',
   description:
     'Free, zero-credit local YouTube research suite: outlier videos, niche finding & validation, competitor analysis, comment mining, title formulas, thumbnail contact sheets, script breakdowns, and sponsor detection via local youtubei.js + SQLite MCP.',
   repository: 'https://github.com/xuanvinh1997/yt-research-local',

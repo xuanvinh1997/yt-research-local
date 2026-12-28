@@ -88,11 +88,18 @@ describe('SQLite repository + FTS5 + language filter', () => {
     const ch1Updated = repo.upsertChannel(makeChannel('UC0000000000000000000001', '@alpha', false, 'en'));
     expect(ch1Updated.monetizationChangedAt).not.toBeNull();
 
-    repo.upsertChannel(makeChannel('UC0000000000000000000002', '@beta', true, 'vi', 'Hướng dẫn công nghệ'));
+    const ch2 = makeChannel('UC0000000000000000000002', '@beta', true, 'vi', 'Hướng dẫn công nghệ');
+    ch2.isFaceless = true;
+    ch2.madeWithAi = true;
+    repo.upsertChannel(ch2);
     repo.upsertVideos([
       makeVideo('vid00000001', 'UC0000000000000000000001', 'Why AI Automation Failed for Most Agencies', 60_000, 4.0, 'en'),
       makeVideo('vid00000002', 'UC0000000000000000000002', 'Tự động hóa AI Automation cho người mới', 30_000, 2.0, 'vi'),
     ]);
+
+    const facelessHits = repo.queryChannels({ faceless: true, madeWithAi: true });
+    expect(facelessHits.length).toBe(1);
+    expect(facelessHits[0].channelId).toBe('UC0000000000000000000002');
 
     // Channel search should find @alpha via its video titles even though bio has no "AI automation"
     const chHits = repo.queryChannels({ query: 'AI automation', language: 'en' });

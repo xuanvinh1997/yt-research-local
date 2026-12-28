@@ -13,6 +13,7 @@ import {
 import {
   analyzeNiche,
   crawlNiche,
+  crawlSeedSnowball,
   findRelatedChannels,
   findRelatedOutliersByVideo,
   runWatchlist,
@@ -46,7 +47,7 @@ export async function startMcpServer(): Promise<void> {
 
   const server = new McpServer({
     name: 'yt-research-local',
-    version: '0.2.0',
+    version: '0.3.0',
   });
 
   server.tool(
@@ -216,6 +217,8 @@ export async function startMcpServer(): Promise<void> {
       monetizationAdsense: z.boolean().optional(),
       monetizationChanged: z.boolean().optional(),
       terminated: z.boolean().optional(),
+      faceless: z.boolean().optional().describe('Filter heuristic faceless channels'),
+      madeWithAi: z.boolean().optional().describe('Filter heuristic AI-production channels'),
       excludeNiche: z.array(z.string()).optional(),
       sortBy: z.enum(['foundAt', 'subscribers', 'medianViews', 'averageViews', 'viewsToSubs']).optional(),
       sortOrder: z.enum(['asc', 'desc']).optional(),
@@ -541,15 +544,16 @@ export async function startMcpServer(): Promise<void> {
 
   server.tool(
     'get_search_autocomplete',
-    'Measure real YouTube search demand via Autocomplete suggestions (supports EN and VI alphabet/modifier expansion), intent classification, and local supply cross-check.',
+    'Measure real YouTube search demand via Autocomplete suggestions (supports en/vi/es/pt expansion and region gl like MX, ES, BR), intent classification, and local supply cross-check.',
     {
       query: z.string().describe('Seed search keyword'),
-      lang: z.string().optional().describe('ISO language code (e.g. en, vi)'),
+      lang: z.string().optional().describe('ISO language code (e.g. en, vi, es, pt)'),
+      gl: z.string().optional().describe('ISO country code for region targeting (e.g. MX, ES, BR, US, VN)'),
       expand: z.boolean().optional().describe('Expand with modifiers/alphabet (default true)'),
     },
-    async ({ query, lang, expand }) => {
+    async ({ query, lang, gl, expand }) => {
       try {
-        return jsonContent(await mineSearchDemand(repo, query, { lang, expand }));
+        return jsonContent(await mineSearchDemand(repo, query, { lang, gl, expand }));
       } catch (err) {
         return errorContent(err);
       }
@@ -663,6 +667,28 @@ export async function startMcpServer(): Promise<void> {
         }
         const videos = repo.queryOutliers({ query, channelIds, language, size: size ?? 80 });
         return jsonContent(clusterVideosByTopic(videos, { similarityThreshold, maxClusters }));
+      } catch (err) {
+        return errorContent(err);
+      }
+    },
+  );
+
+  server.tool(
+    'crawl_seed_list',
+    'Bulk-crawl a seed list of channels (from seeds[] or a local .txt/.csv/.json file) and optionally snowball 1 hop via YouTube watch_next_feed co-watched neighbours.',
+    {
+      seeds: z.array(z.string()).optional().describe('List of @handles, UC IDs, or channel URLs'),
+      filePath: z.string().optional().describe('Path to a .txt, .csv, or .json seed list file'),
+      videosPerChannel: z.number().int().min(10).max(120).optional(),
+      snowballDepth: z.number().int().min(0).max(1).optional().describe('0 = seeds only, 1 = expand via watch_next_feed (default 1)'),
+      maxSnowball: z.number().int().min(0).max(80).optional().describe('Max neighbour channels to crawl (default 30)'),
+      language: z.string().optional().describe('Optional ISO language filter for snowball channels (e.g. es, pt, en, vi)'),
+      extractSponsors: z.boolean().optional(),
+      forceRefresh: z.boolean().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonContent(await crawlSeedSnowball(repo, args));
       } catch (err) {
         return errorContent(err);
       }

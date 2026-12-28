@@ -81,6 +81,8 @@ function mapChannelRow(row: Row): ChannelRecord {
     adsenseDetected: intToBool(row.adsense_detected),
     monetizationChangedAt: strOrNull(row.monetization_changed_at),
     isTerminated: Number(row.is_terminated ?? 0) === 1,
+    isFaceless: intToBool(row.is_faceless),
+    madeWithAi: intToBool(row.made_with_ai),
     detections: {
       ...emptyDetections(),
       ...detections,
@@ -157,7 +159,7 @@ export class ResearchRepository {
         subscribers, total_views, video_count, joined_date, country, primary_language,
         links_json, average_views, median_views, recent_median_views, views_to_subs_ratio,
         variation_coefficient, positive_outliers_count,
-        adsense_detected, monetization_changed_at, is_terminated,
+        adsense_detected, monetization_changed_at, is_terminated, is_faceless, made_with_ai,
         detections_json, estimated_rpm_low, estimated_rpm_high,
         estimated_monthly_revenue_low, estimated_monthly_revenue_high,
         tags_json, first_seen_at, last_fetched_at
@@ -166,7 +168,7 @@ export class ResearchRepository {
         ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?,
-        ?, ?, ?,
+        ?, ?, ?, ?, ?,
         ?, ?, ?,
         ?, ?,
         ?, ?, ?
@@ -192,6 +194,8 @@ export class ResearchRepository {
         adsense_detected = COALESCE(excluded.adsense_detected, channels.adsense_detected),
         monetization_changed_at = COALESCE(excluded.monetization_changed_at, channels.monetization_changed_at),
         is_terminated = excluded.is_terminated,
+        is_faceless = COALESCE(excluded.is_faceless, channels.is_faceless),
+        made_with_ai = COALESCE(excluded.made_with_ai, channels.made_with_ai),
         detections_json = excluded.detections_json,
         estimated_rpm_low = COALESCE(excluded.estimated_rpm_low, channels.estimated_rpm_low),
         estimated_rpm_high = COALESCE(excluded.estimated_rpm_high, channels.estimated_rpm_high),
@@ -223,6 +227,8 @@ export class ResearchRepository {
       boolToInt(ch.adsenseDetected),
       monetizationChangedAt,
       ch.isTerminated ? 1 : 0,
+      boolToInt(ch.isFaceless),
+      boolToInt(ch.madeWithAi),
       JSON.stringify(ch.detections),
       ch.estimatedRpmLow,
       ch.estimatedRpmHigh,
@@ -554,6 +560,14 @@ export class ResearchRepository {
       if (filters.terminated !== undefined) {
         conditions.push('c.is_terminated = ?');
         params.push(filters.terminated ? 1 : 0);
+      }
+      if (filters.faceless !== undefined) {
+        conditions.push('c.is_faceless = ?');
+        params.push(filters.faceless ? 1 : 0);
+      }
+      if (filters.madeWithAi !== undefined) {
+        conditions.push('c.made_with_ai = ?');
+        params.push(filters.madeWithAi ? 1 : 0);
       }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';

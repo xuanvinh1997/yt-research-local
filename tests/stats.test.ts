@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeNicheAnalyzerScores,
   computeVideoOutlierStats,
+  detectContentFormatSignals,
   detectPrimaryLanguage,
   estimateRpmAndRevenue,
   mean,
@@ -72,12 +73,32 @@ describe('stats analytics', () => {
     expect(v6.isOutlier).toBe(false);
   });
 
-  it('detects primary language from audio tracks or script/diacritics', () => {
+  it('detects primary language accurately without misclassifying Spanish or Portuguese as Vietnamese', () => {
     expect(detectPrimaryLanguage(['Hello World'], ['vi-VN', 'vi', 'en'])).toBe('vi');
-    expect(detectPrimaryLanguage(['Hướng dẫn tự động hóa với AI cho người mới bắt đầu'])).toBe('vi');
+    expect(detectPrimaryLanguage(['Hướng dẫn làm YouTube bằng AI cho người mới bắt đầu'])).toBe('vi');
+    expect(detectPrimaryLanguage(['Cómo funciona la electricidad: guía práctica'])).toBe('es');
+    expect(detectPrimaryLanguage(['Finanzas personales para principiantes: cómo invertir dinero'])).toBe('es');
+    expect(detectPrimaryLanguage(['Como funciona a eletricidade: você não sabia disso'])).toBe('pt');
+    expect(detectPrimaryLanguage(['A história do dinheiro: entenda os negócios'], [], 'Brazil')).toBe('pt');
     expect(detectPrimaryLanguage(['Kaya Ba ng ASUS ExpertBook ang AI Automation?'])).toBe('tl');
     expect(detectPrimaryLanguage(['日本語のテスト動画です'])).toBe('ja');
     expect(detectPrimaryLanguage(['How to Build AI Agents in 2027'])).toBe('en');
+  });
+
+  it('scores Spanish finance/business RPM bucket and detects faceless / AI format signals', () => {
+    const esFin = estimateRpmAndRevenue(
+      { title: 'Finanzas Personales', description: 'Cómo invertir dinero en bolsa y negocios', country: 'Spain', medianViews: 40_000, averageViews: 50_000 },
+      [{ title: 'Guía de impuestos e inversiones', publishedAt: new Date().toISOString(), isShort: false }],
+    );
+    expect(esFin.bucketLabel).toBe('finance/business');
+    expect(esFin.rpmLow).toBeGreaterThan(4);
+
+    const flags = detectContentFormatSignals(
+      { title: 'Historia Explicada', description: 'Documental animado creado con IA y ElevenLabs' },
+      [makeVideo('f1', 10000), makeVideo('f2', 10000)],
+    );
+    expect(flags.madeWithAi).toBe(true);
+    expect(flags.isFaceless).toBe(true);
   });
 
   it('computes TubeLab-compatible Niche Analyzer scores and excludes extreme/tiny channels', () => {

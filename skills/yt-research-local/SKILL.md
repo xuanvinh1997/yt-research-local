@@ -4,33 +4,34 @@ description: Data-layer guide for the free, zero-credit yt-research-local MCP se
 license: MIT
 metadata:
   author: yt-research-local
-  version: "2.0"
+  version: "3.0"
   kind: data-layer
 ---
 
-# yt-research-local MCP: the zero-credit data layer (v0.2.0)
+# yt-research-local MCP: the zero-credit data layer (v0.3.0)
 
 `yt-research-local` is a local MCP server and CLI backed by YouTube Innertube (`youtubei.js`) and a local SQLite database (`~/.yt-research-local/cache.db` by default, override with `YT_RESEARCH_DB`). Every tool costs **0 credits** and requires **no API key**.
 
-## Tool map (24 free local tools)
+## Tool map (25 free local tools)
 
 | Tool | Purpose |
 |---|---|
 | `get_index_stats` | Local SQLite counts (channels, videos, Shorts, outliers, sponsors, snapshots, watchlists) and DB path. |
-| `get_channel`, `get_channel_videos` | Live fetch (6h cache) of a channel profile + up to 120 long-form videos with `averageViewsRatio`, `medianViewsRatio`, `recentMedianViews`, `primaryLanguage`, `zScore`, `isOutlier`, `viewsToSubsRatio`, `variationCoefficient`, heuristic RPM/revenue bands, and detected links/sponsors. |
+| `get_channel`, `get_channel_videos` | Live fetch (6h cache) of a channel profile + up to 120 long-form videos with `averageViewsRatio`, `medianViewsRatio`, `recentMedianViews`, `primaryLanguage` (en/vi/es/pt/etc.), `isFaceless`, `madeWithAi`, watch-page `adPlacements` AdSense hint, heuristic RPM/revenue bands, and detected links/sponsors. |
 | `get_channel_shorts` | Fetch Shorts for a channel with computed outlier ratios. |
 | `get_video` | Exact video metadata (publish date, description, tags, views, exact likes, audio language) + description sponsor/affiliate/product extraction. |
 | `get_video_transcript` | Timed transcript events (`ANDROID` `json3` + web fallback) + spoken sponsor detection with timestamps. Pass `maxSeconds: 45` for hooks only. |
 | `get_video_comments` | Up to 100 top comments, deduplicated with likes and `authorIsChannelOwner`. |
 | `get_video_heatmap` | Most Replayed retention peaks, drop-off valleys, `hookHoldScore`, and chapters aligned with verbatim transcript quotes and exact `&t=` links. |
-| `get_search_autocomplete` | Real YouTube search demand via Autocomplete (`en`/`vi` expansion), intent classification (`question`/`comparison`/`tutorial`/`commercial`), and local supply cross-check. |
+| `get_search_autocomplete` | Real YouTube search demand via Autocomplete (`en`/`vi`/`es`/`pt` expansion + region `gl` like `MX`, `ES`, `BR`), intent classification, and local supply cross-check. |
 | `mine_comments_batch` | Batch-mine up to 15 videos in one call: deduplicated, spam/creator-filtered questions, objections, requests (ranked by likes), and repeated 2-3 word N-grams. |
 | `get_video_velocity` | Views Per Hour (VPH) and channel-relative velocity ratio separating `rising_breakout` (<=14d) from `evergreen_winner` (>=90d). |
 | `compare_channels` | Benchmark target channel against competitors (auto-discovered via `watch_next_feed` co-watching + TF-IDF cosine similarity): metrics table, duration-bucket matrix, and topic/formula gaps. |
 | `analyze_thumbnails_metrics` | Quantitative thumbnail metrics via `sharp` (brightness, contrast, saturation, tone, dominant hex color) comparing outliers vs baseline videos. |
 | `cluster_niche_topics` | Zero-dependency TF-IDF cosine topic clustering showing win rate, flop rate, and avg outlier ratio per topic cluster. |
 | `crawl_niche` | On-demand concurrent crawler: searches YouTube videos + channels, hydrates up to `maxChannels` channels and enriches top 2 video descriptions each into SQLite. |
-| `search_channels` | Filter indexed channels (subs, median/average views, views/subs, revenue band, adsense hint, terminated, `language`). Auto-crawls when `query` returns `<5` local hits. |
+| `crawl_seed_list` | Bulk-crawl a seed channel list (`seeds[]` or `.txt`/`.csv`/`.json` `filePath`) and snowball 1 hop via YouTube `watch_next_feed` co-watched neighbours. |
+| `search_channels` | Filter indexed channels (subs, median/average views, views/subs, revenue band, adsense hint, terminated, `faceless`, `madeWithAi`, `language`). Auto-crawls when `query` returns `<5` local hits. |
 | `search_related_channels` | Find competitor/similar channels using YouTube `watch_next_feed` co-watching + TF-IDF cosine similarity. |
 | `search_outliers` | Filter indexed videos ranked by `averageViewsRatio` (also returns `medianViewsRatio`, wildcard `titlePattern`, `subscribersTo`, duration, `language`, `publishedAtFrom`). Auto-crawls when `query` returns `<5` local hits. |
 | `search_related_outliers` | Outliers from similar channels (`relatedChannelId`), matching a seed video (`videoId`), or matching a topic (`title`). |

@@ -11,6 +11,7 @@ import {
 import {
   analyzeNiche,
   crawlNiche,
+  crawlSeedSnowball,
   findRelatedChannels,
   runWatchlist,
 } from '../analytics/crawler.js';
@@ -43,7 +44,7 @@ const program = new Command();
 program
   .name('yt-research')
   .description('Zero-credit local YouTube Research MCP server and CLI (youtubei.js + SQLite)')
-  .version('0.2.0');
+  .version('0.3.0');
 
 program
   .command('mcp')
@@ -96,7 +97,7 @@ program
       const c = res.channel;
       console.log(`# ${c.title} (${c.handle ?? c.channelId}) [${res.source}]`);
       console.log(`Subscribers: ${fmtNum(c.subscribers)} | Avg: ${fmtNum(c.averageViews)} | Median: ${fmtNum(c.medianViews)} (90d: ${fmtNum(c.recentMedianViews)}) | Views/Subs: ${c.viewsToSubsRatio ?? 'n/a'} | Lang: ${c.primaryLanguage ?? 'n/a'}`);
-      console.log(`Outliers: ${c.positiveOutliersCount}/${res.videos.length} | AdSense hint: ${c.adsenseDetected === null ? 'unknown' : c.adsenseDetected}`);
+      console.log(`Outliers: ${c.positiveOutliersCount}/${res.videos.length} | AdSense hint: ${c.adsenseDetected === null ? 'unknown' : c.adsenseDetected} | Faceless: ${c.isFaceless ?? 'unknown'} | AI: ${c.madeWithAi ?? 'unknown'}`);
       console.log(`Est. RPM band: $${c.estimatedRpmLow ?? '?'}-$${c.estimatedRpmHigh ?? '?'} | Est. monthly rev: $${fmtNum(c.estimatedMonthlyRevenueLow)}-$${fmtNum(c.estimatedMonthlyRevenueHigh)} (heuristic)`);
       console.log('\nTop videos by outlier ratio:');
       const top = [...res.videos]
@@ -364,18 +365,19 @@ program
 program
   .command('autocomplete <query>')
   .description('Mine YouTube search demand suggestions with intent classification and local supply check')
-  .option('--lang <code>', 'Language code (e.g. en, vi)', 'en')
+  .option('--lang <code>', 'Language code (e.g. en, vi, es, pt)', 'en')
+  .option('--gl <country>', 'Region country code (e.g. MX, ES, BR, US, VN)')
   .option('--no-expand', 'Query seed only without modifier expansion')
   .option('--json', 'Output JSON')
   .action(async (query, opts) => {
     const { db, repo } = createRepo();
     try {
-      const res = await mineSearchDemand(repo, query, { lang: opts.lang, expand: opts.expand });
+      const res = await mineSearchDemand(repo, query, { lang: opts.lang, gl: opts.gl, expand: opts.expand });
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;
       }
-      console.log(`# Demand for "${res.seedQuery}" [${res.language}]: ${res.totalSuggestions} suggestions`);
+      console.log(`# Demand for "${res.seedQuery}" [${res.language}${res.region ? `/${res.region}` : ''}]: ${res.totalSuggestions} suggestions`);
       console.log(`Intents: ${Object.entries(res.byIntent).map(([k, v]) => `${k}=${v}`).join(' | ')}`);
       for (const s of res.suggestions.slice(0, 25)) {
         console.log(`  [${s.intent.padEnd(10)}] (supply=${s.localSupplyCount}) ${s.query}`);
@@ -553,6 +555,33 @@ program
       for (const c of res.clusters) {
         console.log(`  [${c.status}] ${c.label} — n=${c.videoCount} (${c.channelCount} ch) | avg ${c.avgRatio}x | win=${c.winRatePct}% flop=${c.flopRatePct}%`);
       }
+    } finally {
+      db.close();
+    }
+  });
+
+program
+  .command('seed-snowball [seeds...]')
+  .description('Bulk-crawl seed channels (from args or --file) and snowball via YouTube watch_next_feed')
+  .option('--file <path>', 'Path to .txt, .csv, or .json seed list file')
+  .option('--videos <n>', 'Videos per channel', '30')
+  .option('--depth <0|1>', 'Snowball depth (0=seeds only, 1=expand via watch_next_feed)', '1')
+  .option('--max-snowball <n>', 'Max neighbour channels to crawl', '30')
+  .option('--lang <code>', 'Optional ISO language filter for snowball channels (e.g. es, pt, en, vi)')
+  .option('--refresh', 'Force re-fetch cached channels')
+  .action(async (seeds, opts) => {
+    const { db, repo } = createRepo();
+    try {
+      const res = await crawlSeedSnowball(repo, {
+        seeds: Array.isArray(seeds) ? seeds : [],
+        filePath: opts.file,
+        videosPerChannel: Number(opts.videos),
+        snowballDepth: Number(opts.depth),
+        maxSnowball: Number(opts.maxSnowball),
+        language: opts.lang,
+        forceRefresh: Boolean(opts.refresh),
+      });
+      console.log(JSON.stringify(res, null, 2));
     } finally {
       db.close();
     }

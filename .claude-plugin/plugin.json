@@ -1,7 +1,7 @@
 {
   "name": "yt-research-local",
   "displayName": "YouTube Research Local (Zero-Credit)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Free, zero-credit YouTube research skills and six agency agents powered by a local youtubei.js + SQLite MCP server.",
   "author": {
     "name": "Local Fork (based on TubeLabHQ/youtube-research-skills)"

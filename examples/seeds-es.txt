@@ -1,0 +1,14 @@
+# Sample Spanish seed list for `yt-research seed-snowball --file examples/seeds-es.txt`
+# One @handle, UC... channel ID, or YouTube channel URL per line. Blank lines and # comments are ignored.
+# For CSV files, the first column is read as the seed handle/ID.
+
+@NateGentile7
+@DotCSV
+@DateUnVlog
+@QuantumFracture
+@MemoriasdePez
+@VisualPolitik
+@AcademiaPlay
+@Ter
+@JaimeAltozano
+@ElRobotdePlaton

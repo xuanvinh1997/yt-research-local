@@ -10,6 +10,7 @@ import type { ResearchRepository } from '../db/repository.js';
 import {
   extractTopTagsFromTitles,
   computeVideoOutlierStats,
+  detectContentFormatSignals,
   detectPrimaryLanguage,
   estimateRpmAndRevenue,
   resolveRecencyDate,
@@ -213,28 +214,75 @@ function parseChannelVideoNode(
   };
 }
 
-export async function checkAdsenseHint(channelId: string): Promise<boolean | null> {
+const BROWSER_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
+export async function checkAdsenseHint(
+  channelId: string,
+  recentVideoIds: string[] = [],
+): Promise<boolean | null> {
+  // Step A: Channel page HTML flags
   try {
     const res = await fetch(`https://www.youtube.com/channel/${channelId}`, {
       signal: AbortSignal.timeout(5000),
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+        'User-Agent': BROWSER_UA,
         'Accept-Language': 'en-US,en;q=0.9',
       },
     });
-    if (!res.ok) return null;
-    const html = await res.text();
-    if (/"key":"is_monetization_enabled","value":"true"/i.test(html) || /"key":"yt_ad","value":"1"/i.test(html)) {
-      return true;
+    if (res.ok) {
+      const html = await res.text();
+      if (/"key":"is_monetization_enabled","value":"true"/i.test(html) || /"key":"yt_ad","value":"1"/i.test(html)) {
+        return true;
+      }
+      if (/"key":"is_monetization_enabled","value":"false"/i.test(html)) {
+        return false;
+      }
     }
-    if (/"key":"is_monetization_enabled","value":"false"/i.test(html)) {
-      return false;
-    }
-    return null;
   } catch {
-    return null;
+    // Fall through to watch-page fallback
   }
+
+  // Step B: Watch-page playerResponse.adPlacements / yt_ad fallback on up to 2 newest videos
+  let validWatchPages = 0;
+  let explicitFalseCount = 0;
+  for (const vid of recentVideoIds.slice(0, 2)) {
+    if (!vid || vid.length !== 11) continue;
+    try {
+      const res = await fetch(`https://www.youtube.com/watch?v=${vid}`, {
+        signal: AbortSignal.timeout(6000),
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (!res.ok) continue;
+      const html = await res.text();
+      if (!html.includes('ytInitialPlayerResponse')) continue;
+      validWatchPages++;
+
+      if (
+        html.includes('"adPlacements":[{') ||
+        html.includes('"playerAds":[{') ||
+        /"key":"yt_ad","value":"1"/i.test(html)
+      ) {
+        return true;
+      }
+      if (
+        /"key":"yt_ad","value":"0"/i.test(html) ||
+        /"key":"is_monetization_enabled","value":"false"/i.test(html)
+      ) {
+        explicitFalseCount++;
+      }
+    } catch {
+      // Skip transient watch-page failure
+    }
+  }
+
+  if (validWatchPages > 0 && explicitFalseCount === validWatchPages) {
+    return false;
+  }
+  return null;
 }
 
 export interface FetchChannelOptions {
@@ -437,7 +485,15 @@ export async function fetchChannelWithVideos(
     outlierStats.videos,
   );
 
-  const adsenseDetected = options.skipAdsenseCheck ? null : await checkAdsenseHint(channelId);
+  const recentVideoIds = outlierStats.videos.slice(0, 2).map((v) => v.videoId);
+  const adsenseDetected = options.skipAdsenseCheck
+    ? null
+    : await checkAdsenseHint(channelId, recentVideoIds);
+
+  const formatSignals = detectContentFormatSignals(
+    { title, description: aboutDescription },
+    outlierStats.videos,
+  );
 
   const channelRecord: ChannelRecord = {
     channelId,
@@ -461,6 +517,8 @@ export async function fetchChannelWithVideos(
     adsenseDetected,
     monetizationChangedAt: null,
     isTerminated: false,
+    isFaceless: formatSignals.isFaceless,
+    madeWithAi: formatSignals.madeWithAi,
     detections,
     estimatedRpmLow: rpmEst.rpmLow,
     estimatedRpmHigh: rpmEst.rpmHigh,

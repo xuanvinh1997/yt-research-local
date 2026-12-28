@@ -6,8 +6,11 @@
 
 ## Features
 
-- **Local Stdio MCP Server (24 tools):** Plug directly into Antigravity, Claude Code, Cursor, or Codex.
-- **Standalone CLI (`yt-research`):** Fast terminal queries for channels, videos, hooks, comments, heatmaps, autocomplete demand, velocity, benchmarks, topic clusters, thumbnail metrics, and watchlists.
+- **Local Stdio MCP Server (25 tools):** Plug directly into Antigravity, Claude Code, Cursor, or Codex.
+- **Standalone CLI (`yt-research`):** Fast terminal queries for channels, videos, hooks, comments, heatmaps, autocomplete demand, velocity, benchmarks, topic clusters, thumbnail metrics, seed-snowball crawling, and watchlists.
+- **Multi-Market Support (`en`, `vi`, `es`, `pt`):** Accurate script/diacritic language detection (no Spanish/Portuguese → Vietnamese collisions), regional YouTube autocomplete (`--lang es --gl MX`, `ES`, `BR`), and Spanish/Portuguese `RPM_BUCKETS`.
+- **Seed-Snowball Crawler (`crawl_seed_list`):** Bulk-ingest a `.txt`/`.csv`/`.json` seed list (e.g. `examples/seeds-es.txt`) and expand 1 hop via YouTube `watch_next_feed` co-watched neighbours.
+- **Daily Watchlist Automation:** `npm run watchlist:schedule -- --install` installs a macOS `launchd` daily job (or prints a POSIX cron line) to accumulate lost-ads, termination, and momentum snapshots.
 - **Most Replayed Retention Heatmap (`get_video_heatmap`):** Aligns YouTube `heat_map` peaks, drop-offs, and chapters with verbatim transcript quotes and exact `&t=` links.
 - **YouTube Search Demand (`get_search_autocomplete`):** Mines EN/VI autocomplete suggestions with intent classification (`question`, `comparison`, `tutorial`, `commercial`) and local supply cross-check.
 - **Batch Comment Mining (`mine_comments_batch`):** Classifies comments across up to 15 videos into questions, objections, requests, and repeated 2-3 word N-grams in one call.
@@ -73,13 +76,13 @@ Or add to your client's MCP config:
 }
 ```
 
-## MCP Tools (24 total, 0 credits)
+## MCP Tools (25 total, 0 credits)
 
 | Category | Tools |
 |---|---|
 | **Live Reads** | `get_channel`, `get_channel_videos`, `get_channel_shorts`, `get_video`, `get_video_transcript`, `get_video_comments` |
-| **Deep Insights (v0.2.0)** | `get_video_heatmap`, `get_search_autocomplete`, `mine_comments_batch`, `get_video_velocity`, `compare_channels`, `analyze_thumbnails_metrics`, `cluster_niche_topics` |
-| **Discovery & Search** | `crawl_niche`, `search_channels`, `search_related_channels`, `search_outliers`, `search_related_outliers` (`relatedChannelId`, `videoId`, or `title`) |
+| **Deep Insights (v0.2+)** | `get_video_heatmap`, `get_search_autocomplete` (`lang` + `gl`), `mine_comments_batch`, `get_video_velocity`, `compare_channels`, `analyze_thumbnails_metrics`, `cluster_niche_topics` |
+| **Discovery & Search** | `crawl_niche`, `crawl_seed_list`, `search_channels` (`faceless`, `madeWithAi`, `language`), `search_related_channels`, `search_outliers`, `search_related_outliers` (`relatedChannelId`, `videoId`, or `title`) |
 | **Strategy & Monetization** | `analyze_niche`, `search_sponsors`, `search_trending_formats` |
 | **Visuals & Tracking** | `build_thumbnail_sheet`, `watchlist_run`, `get_index_stats` |
 
@@ -124,6 +127,13 @@ node dist/cli/index.js watchlist run
 node dist/cli/index.js heatmap <VIDEO_ID>
 node dist/cli/index.js autocomplete "ai automation" --lang en
 node dist/cli/index.js autocomplete "làm youtube" --lang vi
+node dist/cli/index.js autocomplete "como funciona" --lang es --gl MX
+node dist/cli/index.js autocomplete "como ganhar dinheiro" --lang pt --gl BR
+node dist/cli/index.js seed-snowball --file examples/seeds-es.txt --depth 1 --max-snowball 20 --lang es
+
+# Schedule daily background watchlist run (macOS launchd / prints cron on Linux)
+npm run watchlist:schedule -- --install
+npm run watchlist:schedule -- --status
 node dist/cli/index.js comments-batch --channel @AlexHormozi --max 6
 node dist/cli/index.js velocity --channel @AlexHormozi
 node dist/cli/index.js compare @AlexHormozi --max 5

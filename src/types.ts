@@ -56,6 +56,8 @@ export interface ChannelRecord {
   adsenseDetected: boolean | null;
   monetizationChangedAt: string | null;
   isTerminated: boolean;
+  isFaceless?: boolean | null;
+  madeWithAi?: boolean | null;
   detections: ChannelDetections;
   estimatedRpmLow: number | null;
   estimatedRpmHigh: number | null;
@@ -160,6 +162,8 @@ export interface ChannelQueryFilters {
   monetizationAdsense?: boolean;
   monetizationChanged?: boolean;
   terminated?: boolean;
+  faceless?: boolean;
+  madeWithAi?: boolean;
   excludeNiche?: string[];
   sortBy?: 'foundAt' | 'subscribers' | 'medianViews' | 'averageViews' | 'viewsToSubs';
   sortOrder?: 'asc' | 'desc';

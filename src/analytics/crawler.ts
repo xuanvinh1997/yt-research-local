@@ -151,6 +151,161 @@ export async function crawlNiche(
   };
 }
 
+export function parseSeedListFile(filePath: string): string[] {
+  const raw = readFileSync(filePath, 'utf8').trim();
+  if (!raw) return [];
+
+  if (filePath.toLowerCase().endsWith('.json')) {
+    const parsed = JSON.parse(raw) as unknown;
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray((parsed as { seeds?: unknown[] })?.seeds)
+        ? (parsed as { seeds: unknown[] }).seeds
+        : [];
+    return [...new Set(arr.map((x) => String(x).trim()).filter(Boolean))];
+  }
+
+  const seeds: string[] = [];
+  const seen = new Set<string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const firstCol = trimmed.split(',')[0].trim().replace(/^["']|["']$/g, '');
+    if (!firstCol || /^handle$|^channel$/i.test(firstCol)) continue;
+    if (seen.has(firstCol)) continue;
+    seen.add(firstCol);
+    seeds.push(firstCol);
+  }
+  return seeds;
+}
+
+export interface SeedSnowballOptions {
+  seeds?: string[];
+  filePath?: string;
+  videosPerChannel?: number;
+  snowballDepth?: number;
+  maxSnowball?: number;
+  language?: string;
+  extractSponsors?: boolean;
+  forceRefresh?: boolean;
+}
+
+export interface SeedSnowballResult {
+  seedsTotal: number;
+  seedsCrawled: number;
+  seedsFromCache: number;
+  snowballDiscovered: number;
+  snowballCrawled: number;
+  videosIndexed: number;
+  sponsorsDetected: number;
+  failed: Array<{ seed: string; error: string }>;
+}
+
+export async function crawlSeedSnowball(
+  repo: ResearchRepository,
+  options: SeedSnowballOptions = {},
+): Promise<SeedSnowballResult> {
+  const fromFile = options.filePath ? parseSeedListFile(options.filePath) : [];
+  const combined = [...new Set([...(options.seeds ?? []), ...fromFile].map((s) => s.trim()).filter(Boolean))].slice(0, 60);
+
+  const videosPerChannel = Math.min(Math.max(options.videosPerChannel ?? 30, 10), 120);
+  const snowballDepth = Math.min(Math.max(options.snowballDepth ?? 1, 0), 1);
+  const maxSnowball = Math.min(Math.max(options.maxSnowball ?? 30, 0), 80);
+  const extractSponsors = options.extractSponsors ?? true;
+  const langFilter = options.language?.trim().toLowerCase().split(/[-_]/)[0] || null;
+
+  let seedsCrawled = 0;
+  let seedsFromCache = 0;
+  let snowballCrawled = 0;
+  let videosIndexed = 0;
+  let sponsorsDetected = 0;
+  const failed: Array<{ seed: string; error: string }> = [];
+  const seedChannelIds = new Set<string>();
+  const snowballCandidateIds = new Set<string>();
+
+  await mapWithConcurrency(combined, 3, async (seed) => {
+    try {
+      const res = await fetchChannelWithVideos(repo, seed, {
+        maxVideos: videosPerChannel,
+        forceRefresh: options.forceRefresh,
+        cacheTtlMs: DEFAULT_CACHE_TTL_MS,
+      });
+      seedChannelIds.add(res.channel.channelId);
+      if (res.source === 'cache') seedsFromCache++;
+      else seedsCrawled++;
+      videosIndexed += res.videos.length;
+
+      if (extractSponsors && res.source === 'live' && res.videos.length > 0) {
+        const top = [...res.videos].sort((a, b) => (b.views ?? 0) - (a.views ?? 0)).slice(0, 1);
+        for (const tv of top) {
+          try {
+            const detail = await fetchVideoDetails(repo, tv.videoId);
+            sponsorsDetected += detail.sponsorsDetected.length;
+          } catch {
+            // Skip optional sponsor enrichment
+          }
+        }
+      }
+
+      if (snowballDepth >= 1 && res.videos.length > 0) {
+        const topVid = [...res.videos].sort((a, b) => (b.views ?? 0) - (a.views ?? 0))[0];
+        try {
+          const neighbours = await fetchWatchNextChannelIds(topVid.videoId);
+          for (const n of neighbours) {
+            if (!seedChannelIds.has(n.channelId)) {
+              snowballCandidateIds.add(n.channelId);
+            }
+          }
+        } catch {
+          // Skip optional snowball expansion
+        }
+      }
+    } catch (error) {
+      failed.push({ seed, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // Remove any channels that were already hydrated as seeds
+  for (const sid of seedChannelIds) {
+    snowballCandidateIds.delete(sid);
+  }
+
+  const snowballTargets =
+    snowballDepth >= 1 ? [...snowballCandidateIds].slice(0, maxSnowball) : [];
+
+  await mapWithConcurrency(snowballTargets, 3, async (cid) => {
+    try {
+      const res = await fetchChannelWithVideos(repo, cid, {
+        maxVideos: Math.min(videosPerChannel, 25),
+        forceRefresh: options.forceRefresh,
+        cacheTtlMs: DEFAULT_CACHE_TTL_MS,
+      });
+      if (
+        langFilter &&
+        res.channel.primaryLanguage &&
+        !res.channel.primaryLanguage.toLowerCase().startsWith(langFilter)
+      ) {
+        return;
+      }
+      snowballCrawled++;
+      videosIndexed += res.videos.length;
+    } catch (error) {
+      failed.push({ seed: cid, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  return {
+    seedsTotal: combined.length,
+    seedsCrawled,
+    seedsFromCache,
+    snowballDiscovered: snowballCandidateIds.size,
+    snowballCrawled,
+    videosIndexed,
+    sponsorsDetected,
+    failed,
+  };
+}
+
 function tokenize(text: string): Set<string> {
   const tags = extractTopTagsFromTitles([text], 40);
   return new Set(tags);

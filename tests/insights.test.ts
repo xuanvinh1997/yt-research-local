@@ -75,7 +75,7 @@ describe('v0.2.0 insight suite', () => {
     expect(res.hookHoldScore).not.toBeNull();
   });
 
-  it('classifies English and Vietnamese search demand intents', () => {
+  it('classifies English, Vietnamese, Spanish, and Portuguese search demand intents', () => {
     expect(classifySearchIntent('how to automate emails with n8n')).toBe('tutorial');
     expect(classifySearchIntent('n8n vs zapier')).toBe('comparison');
     expect(classifySearchIntent('best ai tools for agencies')).toBe('commercial');
@@ -83,6 +83,11 @@ describe('v0.2.0 insight suite', () => {
     expect(classifySearchIntent('làm youtube kiếm tiền')).toBe('commercial');
     expect(classifySearchIntent('cách làm youtube view ngoại')).toBe('tutorial');
     expect(classifySearchIntent('ai automation là gì')).toBe('question');
+    expect(classifySearchIntent('cómo ganar dinero en youtube')).toBe('tutorial');
+    expect(classifySearchIntent('finanzas personales qué es')).toBe('question');
+    expect(classifySearchIntent('n8n comparativa zapier')).toBe('comparison');
+    expect(classifySearchIntent('como ganhar dinheiro na internet')).toBe('commercial');
+    expect(classifySearchIntent('o que é inteligência artificial')).toBe('question');
   });
 
   it('classifies batch comments, strips creator replies/spam, and extracts repeated N-grams', () => {

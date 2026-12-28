@@ -13,6 +13,7 @@ export interface DemandSuggestion {
 export interface SearchDemandReport {
   seedQuery: string;
   language: string;
+  region: string | null;
   totalSuggestions: number;
   byIntent: Record<SearchIntent, number>;
   suggestions: DemandSuggestion[];
@@ -22,16 +23,28 @@ export function classifySearchIntent(suggestion: string): SearchIntent {
   const s = suggestion.trim().toLowerCase();
   const padded = ` ${s} `;
 
-  if (/\b(vs\.?|versus|alternative|better than|compared to)\b|\s(so sánh|hay hơn|khác gì)(?=[\s?!.,]|$)/.test(padded)) {
+  if (
+    /\b(vs\.?|versus|alternative|better than|compared to)\b/.test(padded) ||
+    /\s(so sánh|hay hơn|khác gì|comparativa|mejor que|melhor que|ou)(?=[\s?!.,]|$)/.test(padded)
+  ) {
     return 'comparison';
   }
-  if (/\b(how to|tutorial|guide|course|for beginners|step by step|walkthrough|setup|set up)\b|\s(cách|hướng dẫn|tự học|cho người mới|từng bước)(?=[\s?!.,]|$)/.test(padded)) {
+  if (
+    /\b(how to|tutorial|guide|course|for beginners|step by step|walkthrough|setup|set up|curso|guía|guia)\b/.test(padded) ||
+    /\s(cách|hướng dẫn|tự học|cho người mới|từng bước|cómo|como hacer|como fazer|para principiantes|para iniciantes|paso a paso|passo a passo)(?=[\s?!.,]|$)/.test(padded)
+  ) {
     return 'tutorial';
   }
-  if (/\b(price|pricing|cost|worth it|review|best|top|tool|software|agency|make money)\b|\s(kiếm tiền|giá|mua|đánh giá|tốt nhất|nên chọn)(?=[\s?!.,]|$)/.test(padded)) {
+  if (
+    /\b(price|pricing|cost|worth it|review|best|top|tool|software|agency|make money|precio|preço|costo|custo)\b/.test(padded) ||
+    /\s(kiếm tiền|giá|mua|đánh giá|tốt nhất|nên chọn|ganar dinero|ganhar dinheiro|vale la pena|vale a pena|mejor|melhor)(?=[\s?!.,]|$)/.test(padded)
+  ) {
     return 'commercial';
   }
-  if (/\?|^(what|why|when|where|who|can |should |is |are |do |does )|\s(tại sao|là gì|có nên|bao nhiêu|ở đâu|khi nào)(?=[\s?!.,]|$)/.test(padded)) {
+  if (
+    /\?|^(what|why|when|where|who|can |should |is |are |do |does )/.test(padded.trim()) ||
+    /\s(tại sao|là gì|có nên|bao nhiêu|ở đâu|khi nào|qué es|por qué|para qué|o que é|por que|funciona)(?=[\s?!.,]|$)/.test(padded)
+  ) {
     return 'question';
   }
   return 'general';
@@ -40,9 +53,11 @@ export function classifySearchIntent(suggestion: string): SearchIntent {
 export async function fetchYouTubeAutocomplete(
   query: string,
   lang = 'en',
+  gl?: string,
 ): Promise<string[]> {
   const hl = lang.trim().toLowerCase().split(/[-_]/)[0] || 'en';
-  const url = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=${encodeURIComponent(hl)}&q=${encodeURIComponent(query)}`;
+  const glParam = gl && gl.trim() ? `&gl=${encodeURIComponent(gl.trim().toUpperCase())}` : '';
+  const url = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=${encodeURIComponent(hl)}${glParam}&q=${encodeURIComponent(query)}`;
   try {
     const res = await fetch(url, {
       signal: AbortSignal.timeout(6000),
@@ -79,10 +94,11 @@ async function runWithConcurrency<T, R>(
 export async function mineSearchDemand(
   repo: ResearchRepository,
   query: string,
-  options: { lang?: string; expand?: boolean } = {},
+  options: { lang?: string; gl?: string; expand?: boolean } = {},
 ): Promise<SearchDemandReport> {
   const seed = query.trim();
   const lang = (options.lang ?? 'en').trim().toLowerCase().split(/[-_]/)[0] || 'en';
+  const gl = options.gl?.trim().toUpperCase() || null;
   const expand = options.expand ?? true;
   const year = new Date().getUTCFullYear() + 1;
 
@@ -96,6 +112,28 @@ export async function mineSearchDemand(
         `${seed} kiếm tiền`,
         `${seed} ${year}`,
         `${seed} bằng ai`,
+        `${seed} a`,
+        `${seed} c`,
+      );
+    } else if (lang === 'es') {
+      queries.push(
+        `cómo ${seed}`,
+        `${seed} para principiantes`,
+        `${seed} qué es`,
+        `${seed} ganar dinero`,
+        `${seed} tutorial`,
+        `${seed} ${year}`,
+        `${seed} a`,
+        `${seed} c`,
+      );
+    } else if (lang === 'pt') {
+      queries.push(
+        `como ${seed}`,
+        `${seed} para iniciantes`,
+        `${seed} o que é`,
+        `${seed} ganhar dinheiro`,
+        `${seed} tutorial`,
+        `${seed} ${year}`,
         `${seed} a`,
         `${seed} c`,
       );
@@ -113,7 +151,7 @@ export async function mineSearchDemand(
     }
   }
 
-  const batches = await runWithConcurrency(queries, 4, (q) => fetchYouTubeAutocomplete(q, lang));
+  const batches = await runWithConcurrency(queries, 4, (q) => fetchYouTubeAutocomplete(q, lang, gl ?? undefined));
   const seen = new Set<string>();
   const suggestions: DemandSuggestion[] = [];
   const byIntent: Record<SearchIntent, number> = {
@@ -150,6 +188,7 @@ export async function mineSearchDemand(
   return {
     seedQuery: seed,
     language: lang,
+    region: gl,
     totalSuggestions: suggestions.length,
     byIntent,
     suggestions,

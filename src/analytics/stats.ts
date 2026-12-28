@@ -122,10 +122,21 @@ export function computeVideoOutlierStats(videos: VideoRecord[]): VideoOutlierRes
   };
 }
 
+function countPhraseHits(paddedLower: string, phrases: string[]): number {
+  let score = 0;
+  for (const phrase of phrases) {
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<=[\\s¿¡([{"'.,:;!?-])${escaped}(?=[\\s?!.,:;)\\]}"'-])`, 'g');
+    const matches = paddedLower.match(re);
+    if (matches) score += matches.length;
+  }
+  return score;
+}
+
 export function detectPrimaryLanguage(
   titles: string[],
   audioLanguages: Array<string | null> = [],
-  _country?: string | null,
+  country?: string | null,
 ): string | null {
   const counts = new Map<string, number>();
   for (const raw of audioLanguages) {
@@ -148,18 +159,107 @@ export function detectPrimaryLanguage(
   if (/[\u0600-\u06ff]/.test(sample)) return 'ar';
   if (/[\u4e00-\u9fff]/.test(sample)) return 'zh';
 
-  // Vietnamese distinctive letters/diacritics
-  const viMatches = sample.match(/[ăâđêôơưĂÂĐÊÔƠƯàáạảãằắặẳẵầấậẩẫèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/g);
-  if (viMatches && viMatches.length >= 2) return 'vi';
+  // Vietnamese EXCLUSIVE characters only (excludes á, é, í, ó, ú, à, â, ê, ô, ã, õ shared with ES/PT/FR)
+  if (/[ăđơưĂĐƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủũứừửữựỳỵỷỹẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦŨỨỪỬỮỰỲỴỶỸ]/.test(sample)) {
+    return 'vi';
+  }
 
-  const lower = ` ${sample.toLowerCase()} `;
-  if (/\b(tagalog|paano|kaya ba|ang mga|sa mga|bakit|paano mag)\b/.test(lower)) return 'tl';
-  if (/\b(cómo|para que|está|también|pero|con)\b/.test(lower)) return 'es';
-  if (/\b(comment|pourquoi|avec|dans|est-ce|les )\b/.test(lower)) return 'fr';
-  if (/\b(wie man|warum|und die|für|nicht|mit )\b/.test(lower)) return 'de';
+  const padded = ` ${sample.toLowerCase()} `;
+  const esDistinct = (sample.match(/[ñÑ¿¡]/g) ?? []).length;
+  const ptDistinct = (sample.match(/[ãõçÃÕÇ]/g) ?? []).length;
+
+  const scores: Record<string, number> = {
+    tl: countPhraseHits(padded, ['tagalog', 'paano', 'kaya ba', 'ang mga', 'sa mga', 'bakit', 'paano mag']),
+    es:
+      esDistinct * 2 +
+      countPhraseHits(padded, [
+        'cómo', 'para qué', 'está', 'también', 'pero', 'guía', 'práctica', 'funciona',
+        'dinero', 'negocio', 'negocios', 'historia', 'explicado', 'electricidad', 'sin',
+        'por qué', 'principiantes', 'ganar dinero', 'que es', 'qué es', 'la ', 'las ', 'los ', 'del ', 'una ',
+      ]),
+    pt:
+      ptDistinct * 2 +
+      countPhraseHits(padded, [
+        'você', 'não', 'história', 'entenda', 'dinheiro', 'negócios', 'iniciantes',
+        'ganhar dinheiro', 'melhor', 'como fazer', 'por que', 'vídeo', 'saiba', 'isso',
+        'como', 'mais', 'sobre', 'seu', 'sua', 'uma', 'para',
+      ]),
+    fr: countPhraseHits(padded, ['comment', 'pourquoi', 'avec', 'dans', 'est-ce', 'pour les', 'les', 'des']),
+    de: countPhraseHits(padded, ['wie man', 'warum', 'und die', 'für', 'nicht', 'einfach', 'mit']),
+  };
+
+  // Avoid generic shared words ("como", "para", "uma") triggering pt alone without pt cues
+  const hasStrongPt =
+    ptDistinct > 0 ||
+    countPhraseHits(padded, ['você', 'não', 'história', 'entenda', 'dinheiro', 'negócios', 'iniciantes', 'ganhar dinheiro', 'melhor', 'como fazer', 'vídeo', 'saiba', 'isso']) > 0;
+  if (!hasStrongPt) {
+    scores.pt = 0;
+  }
+
+  // Avoid generic Spanish words triggering es on English titles
+  const hasStrongEs =
+    esDistinct > 0 ||
+    countPhraseHits(padded, ['cómo', 'para qué', 'está', 'también', 'guía', 'práctica', 'funciona', 'dinero', 'negocio', 'negocios', 'historia', 'explicado', 'electricidad', 'por qué', 'principiantes', 'ganar dinero', 'qué es', 'cómo hacer']) > 0;
+  if (!hasStrongEs) {
+    scores.es = 0;
+  }
+
+  const ranked = Object.entries(scores)
+    .filter(([, sc]) => sc >= 1)
+    .sort((a, b) => b[1] - a[1]);
+
+  if (ranked.length > 0) {
+    if (ranked.length >= 2 && ranked[0][1] === ranked[1][1]) {
+      const c = (country ?? '').trim().toLowerCase();
+      if (['brazil', 'brasil', 'br', 'portugal', 'pt'].includes(c) && (ranked[0][0] === 'pt' || ranked[1][0] === 'pt')) {
+        return 'pt';
+      }
+      if (['spain', 'españa', 'es', 'mexico', 'méxico', 'mx', 'argentina', 'colombia', 'chile', 'peru'].includes(c) && (ranked[0][0] === 'es' || ranked[1][0] === 'es')) {
+        return 'es';
+      }
+    }
+    return ranked[0][0];
+  }
 
   if (/[a-zA-Z]/.test(sample)) return 'en';
   return null;
+}
+
+export interface ContentFormatSignals {
+  isFaceless: boolean | null;
+  madeWithAi: boolean | null;
+}
+
+export function detectContentFormatSignals(
+  channel: Pick<ChannelRecord, 'title' | 'description'>,
+  videos: Pick<VideoRecord, 'title'>[],
+): ContentFormatSignals {
+  const text = `${channel.title} ${channel.description ?? ''} ${videos.slice(0, 25).map((v) => v.title).join(' ')}`.toLowerCase();
+
+  const madeWithAi =
+    /\b(elevenlabs|midjourney|runway|heygen|synthesia|invideo ai|suno|udio|ai voice|ai generated|ai-generated|hecho con ia|creado con ia|voz ia|feito com ia|gerado por ia|generado con ia)\b/.test(
+      text,
+    )
+      ? true
+      : null;
+
+  const facelessHits = (
+    text.match(
+      /\b(explained|documentary|animation|whiteboard|stick figure|narrated|faceless|top 10|explicado|explicada|documental|animado|animación|animação|resumen|curiosidades|como funciona|cómo funciona|história|entenda|cash cow|3d animation|animated|no face|sin mostrar la cara|sem aparecer)\b/g,
+    ) ?? []
+  ).length;
+
+  const onCameraHits = (
+    text.match(
+      /\b(my vlog|daily vlog|podcast|interview with|day in my life|q&a|mi vlog|entrevista con|meu vlog|reacts to|reaction)\b/g,
+    ) ?? []
+  ).length;
+
+  let isFaceless: boolean | null = null;
+  if (facelessHits >= 2 && facelessHits > onCameraHits) isFaceless = true;
+  else if (onCameraHits >= 2 && onCameraHits > facelessHits) isFaceless = false;
+
+  return { isFaceless, madeWithAi };
 }
 
 export function scoreBand(score: number): NicheScoreBand {
@@ -265,6 +365,13 @@ const RPM_BUCKETS: RpmBucket[] = [
       'finance', 'investing', 'stock', 'crypto', 'real estate', 'mortgage', 'credit card',
       'tax', 'accounting', 'bookkeeping', 'saas', 'b2b', 'startup', 'entrepreneur',
       'marketing', 'agency', 'ecommerce', 'dropshipping', 'business', 'make money', 'side hustle',
+      // Spanish (es)
+      'finanzas', 'invertir', 'inversión', 'inversiones', 'bolsa', 'cripto', 'bienes raíces',
+      'hipoteca', 'impuestos', 'contabilidad', 'negocio', 'negocios', 'emprendimiento',
+      'emprender', 'ganar dinero', 'ingresos pasivos', 'tarjeta de crédito', 'ahorro',
+      // Portuguese (pt)
+      'finanças', 'investir', 'ações', 'imóveis', 'renda extra', 'ganhar dinheiro',
+      'empreendedorismo', 'negócios', 'dinheiro', 'educação financeira',
     ],
     low: 8,
     high: 22,
@@ -275,6 +382,11 @@ const RPM_BUCKETS: RpmBucket[] = [
       'ai ', 'artificial intelligence', 'automation', 'coding', 'programming', 'developer',
       'software', 'python', 'javascript', 'typescript', 'cloud', 'cybersecurity', 'data science',
       'tech', 'productivity', 'notion', 'excel', 'n8n', 'claude', 'chatgpt',
+      // Spanish (es)
+      'inteligencia artificial', 'automatización', 'programación', 'tecnología', 'productividad',
+      'ciberseguridad', 'desarrollador', 'herramientas ia', 'ia ',
+      // Portuguese (pt)
+      'inteligência artificial', 'automação', 'programação', 'tecnologia', 'produtividade',
     ],
     low: 5,
     high: 14,
@@ -285,6 +397,9 @@ const RPM_BUCKETS: RpmBucket[] = [
       'health', 'fitness', 'workout', 'nutrition', 'psychology', 'self improvement',
       'therapy', 'medical', 'doctor', 'science', 'education', 'tutorial', 'course',
       'career', 'interview', 'law', 'legal',
+      // Spanish (es) & Portuguese (pt)
+      'salud', 'nutrición', 'psicología', 'desarrollo personal', 'hábitos', 'educación',
+      'ciencia', 'médico', 'derecho', 'curso', 'saúde', 'psicologia', 'ciência', 'educação',
     ],
     low: 4,
     high: 10,
@@ -295,6 +410,10 @@ const RPM_BUCKETS: RpmBucket[] = [
       'history', 'documentary', 'mystery', 'explained', 'geopolitics', 'geography',
       'true crime', 'storytelling', 'automotive', 'car', 'diy', 'woodworking', 'home improvement',
       'travel', 'cooking', 'recipe',
+      // Spanish (es) & Portuguese (pt)
+      'historia', 'documental', 'misterio', 'explicado', 'geopolítica', 'geografía',
+      'electricidad', 'ingeniería', 'viajes', 'cocina', 'receta', 'curiosidades', 'cómo funciona',
+      'história', 'documentário', 'mistério', 'entenda', 'como funciona', 'viagem',
     ],
     low: 3,
     high: 7,
@@ -304,6 +423,9 @@ const RPM_BUCKETS: RpmBucket[] = [
     keywords: [
       'gaming', 'minecraft', 'roblox', 'fortnite', 'valorant', 'meme', 'comedy',
       'prank', 'vlog', 'reaction', 'music', 'anime', 'entertainment', 'sports', 'football',
+      // Spanish (es) & Portuguese (pt)
+      'videojuegos', 'fútbol', 'comedia', 'broma', 'reacción', 'música', 'entretenimiento',
+      'futebol', 'jogos', 'humor', 'entretenimento',
     ],
     low: 1.5,
     high: 4,
@@ -315,6 +437,17 @@ const TIER1_COUNTRIES = new Set([
   'united states', 'us', 'usa', 'united kingdom', 'uk', 'gb', 'canada', 'ca',
   'australia', 'au', 'new zealand', 'nz', 'germany', 'de', 'france', 'fr',
   'netherlands', 'nl', 'switzerland', 'ch', 'sweden', 'se', 'norway', 'no', 'denmark', 'dk',
+]);
+
+const TIER1_5_COUNTRIES = new Set([
+  'spain', 'españa', 'es', 'italy', 'italia', 'it', 'portugal', 'pt',
+  'japan', 'jp', 'south korea', 'korea', 'kr', 'singapore', 'sg',
+]);
+
+const TIER2_COUNTRIES = new Set([
+  'mexico', 'méxico', 'mx', 'brazil', 'brasil', 'br', 'argentina', 'ar',
+  'colombia', 'co', 'chile', 'cl', 'peru', 'perú', 'pe', 'poland', 'pl',
+  'vietnam', 'việt nam', 'vn', 'philippines', 'ph',
 ]);
 
 export interface RpmEstimate {
@@ -349,7 +482,10 @@ export function estimateRpmAndRevenue(
   let countryMultiplier = 0.75; // unknown default (moderate blend)
   if (channel.country) {
     const normalizedCountry = channel.country.trim().toLowerCase();
-    countryMultiplier = TIER1_COUNTRIES.has(normalizedCountry) ? 1.0 : 0.45;
+    if (TIER1_COUNTRIES.has(normalizedCountry)) countryMultiplier = 1.0;
+    else if (TIER1_5_COUNTRIES.has(normalizedCountry)) countryMultiplier = 0.65;
+    else if (TIER2_COUNTRIES.has(normalizedCountry)) countryMultiplier = 0.38;
+    else countryMultiplier = 0.45;
   }
 
   const longVideos = videos.filter((v) => !v.isShort);
